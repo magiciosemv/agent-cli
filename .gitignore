@@ -1,0 +1,57 @@
+# === Secrets & Environment ===
+.env
+**/.env
+.env.local
+.env.*.local
+
+# === Build Artifacts ===
+target/
+**/node_modules/
+**/dist/
+*.tsbuildinfo
+**/*.rs.bk
+
+# === Compiled JS in source dirs ===
+cli/src/**/*.js
+cli/src/**/*.js.map
+executor/src/**/*.js
+executor/src/**/*.js.map
+sdk/src/**/*.js
+sdk/src/**/*.js.map
+tests/**/*.js
+tests/**/*.js.map
+migrations/**/*.js
+migrations/**/*.js.map
+
+# === Generated IDL (rebuild with `anchor build`) ===
+executor/idl/nexum.json
+
+# === User-specific executor data ===
+executor/configs/
+executor/outputs/
+executor/failures.jsonl
+
+# === Solana ===
+.anchor
+test-ledger
+**/*-keypair.json
+
+# === Platform ===
+.DS_Store
+.yarn
+.surfpool
+*.swp
+*~
+
+# === Rust crash dumps ===
+rustc-ice-*.txt
+
+# === IDE / Claude ===
+.claude/
+
+# === Docs (PRD, process, internal) ===
+CLAUDE.md
+nexum-agent-prd.md
+nexum-agent-prd.md:Zone.Identifier
+process.md
+docs/superpowers/
