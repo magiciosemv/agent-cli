@@ -8,9 +8,7 @@ An on-chain auditable Agent subscription execution protocol on Solana. Users loc
 ┌─────────────────────────────────────┐
 │           User / CLI                 │  ← TypeScript CLI (Commander.js)
 ├─────────────────────────────────────┤
-│        x402 Payment Layer           │  ← HTTP 402 protocol for M2M payments
-├─────────────────────────────────────┤
-│        Agent Executor               │  ← Off-chain Node.js process
+│        Agent Executor               │  ← Off-chain Node.js process (cron)
 ├─────────────────────────────────────┤
 │     Anchor Program (Solana)         │  ← On-chain state + settlement
 ├─────────────────────────────────────┤
@@ -31,10 +29,9 @@ An on-chain auditable Agent subscription execution protocol on Solana. Users loc
 ### Install & Build
 
 ```bash
-# Clone
-git clone <repo-url> && cd agent-cli
+git clone https://github.com/magiciosemv/agent-cli.git && cd agent-cli
 
-# Install JS dependencies
+# Install dependencies
 yarn install
 cd executor && npm install && cd ..
 cd sdk && npm install && cd ..
@@ -46,129 +43,146 @@ anchor build
 # Build SDK
 cd sdk && npm run build && cd ..
 
-# Run tests
+# Run tests (13/13 passing)
 anchor test
 ```
+
+### Environment Setup
+
+Copy the example env files and fill in your keys:
+
+```bash
+cp .env.example .env
+cp executor/.env.example executor/.env
+```
+
+**Root `.env`** — Solana RPC and proxy:
+
+| Variable | Description |
+|----------|-------------|
+| `RPC_URL` | Solana RPC endpoint (Helius/QuickNode recommended) |
+| `USDC_MINT` | USDC token mint address (devnet default provided) |
+| `HTTP_PROXY` | HTTP proxy (optional, Node.js needs undici.ProxyAgent) |
+| `HTTPS_PROXY` | HTTPS proxy (optional) |
+
+**`executor/.env`** — LLM API keys:
+
+| Variable | Description |
+|----------|-------------|
+| `DEEPSEEK_API_KEY` | DeepSeek API key (for deepseek-v4-flash/pro) |
+| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` |
+| `GEMINI_API_KEY` | Google Gemini API key (for gemini-2.5-*) |
+| `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai/` |
+| `RPC_URL` | Solana RPC (same as root) |
 
 ### Deploy to Devnet
 
 ```bash
-# Configure Solana CLI for devnet
 solana config set --url devnet
-
-# Airdrop SOL (if needed)
 solana airdrop 2
-
-# Deploy
 anchor deploy --provider.cluster devnet
 ```
-
-### Environment Variables
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `RPC_URL` | Solana RPC endpoint | `https://api.devnet.solana.com` |
-| `WALLET_PATH` | Path to wallet keypair JSON | `~/.config/solana/id.json` |
-| `PROGRAM_ID` | Anchor program ID | From Anchor.toml |
-| `USDC_MINT` | USDC token mint address | Required for SDK |
-| `OPENAI_API_KEY` | OpenAI API key (for LLM tasks) | Optional |
-| `TASK_SEEDS` | Comma-separated task seeds (executor) | Required for executor |
 
 ## CLI Reference
 
 ```bash
-# Create a new task
-nexum create \
-  --seed sol-price-hourly \
-  --type llm_analysis \
-  --schedule "0 * * * *" \
-  --task-def ./configs/sol-price.json \
-  --deposit 1.0 \
-  --fee 0.01 \
-  --max-runs 100
+# Interactive create (recommended)
+agent-cli create
+agent-cli create --seed my-task
 
-# Show task status
-nexum status --seed sol-price-hourly
+# Direct create with all params
+agent-cli create --seed sol-price --type llmAnalysis --schedule "*/5 * * * *" --deposit 10.0
 
-# Show execution history
-nexum history --seed sol-price-hourly --limit 10
+# Check status
+agent-cli status --seed sol-price
+
+# View execution history (tokens, fee, API response hash)
+agent-cli history --seed sol-price
+
+# Wallet + escrow balances
+agent-cli balance
 
 # Top up escrow
-nexum topup --seed sol-price-hourly --amount 5.0
+agent-cli topup --seed sol-price --amount 5.0
 
 # Pause / Resume
-nexum pause --seed sol-price-hourly
-nexum resume --seed sol-price-hourly
+agent-cli pause --seed sol-price
+agent-cli resume --seed sol-price
 
 # Cancel and refund
-nexum cancel --seed sol-price-hourly
+agent-cli cancel --seed sol-price
 ```
 
-## Task Definition Format
+Full CLI documentation: [docs/CLI.md](docs/CLI.md)
 
-Task definitions are JSON files with extended configuration. The SHA256 hash is stored on-chain to lock the config.
+## Tiered Fee Pricing
 
-### LlmAnalysis
-
-```json
-{
-  "prompt": "Analyze the SOL/USDC price trend from the last hour",
-  "data_source": "https://api.coingecko.com/api/v3/coins/solana",
-  "model": "gpt-4o-mini",
-  "output": {
-    "storage": "local",
-    "path": "./outputs/{user_seed}/{cycle}.json"
-  }
-}
+```
+fee = min(base_fee + max(0, tokens_used - included_tokens) * token_rate, max_fee_per_execution)
 ```
 
-### HttpFetch
+| Model | Provider | baseFee | includedTokens | tokenRate | maxFee |
+|-------|----------|---------|----------------|-----------|--------|
+| deepseek-v4-flash | DeepSeek | 0.003 | 1000 | 0.000002 | 0.02 |
+| deepseek-v4-pro | DeepSeek | 0.01 | 1000 | 0.000008 | 0.08 |
+| gemini-2.5-pro | Gemini | 0.01 | 1000 | 0.00001 | 0.10 |
+| gemini-2.5-flash | Gemini | 0.003 | 1000 | 0.000003 | 0.03 |
+| gemini-2.5-flash-lite | Gemini | 0.002 | 1000 | 0.000002 | 0.02 |
 
-```json
-{
-  "url": "https://api.coingecko.com/api/v3/coins/solana",
-  "method": "GET",
-  "headers": { "Accept": "application/json" },
-  "jq_query": ".market_data.current_price.usd",
-  "output": {
-    "storage": "local",
-    "path": "./outputs/{user_seed}/{cycle}.json"
-  }
-}
-```
+CLI auto-selects fee based on model. Use `--fee` for flat pricing, `--max-fee` to override the ceiling.
 
 ## Agent Executor
 
-The executor is a Node.js process that reads on-chain task definitions, runs them on a cron schedule, stores results locally, and writes result hashes back on-chain.
-
 ```bash
-# Start executor for one or more tasks
-TASK_SEEDS=sol-price-hourly,sol-volume-daily \
-OPENAI_API_KEY=sk-... \
-RPC_URL=https://api.devnet.solana.com \
-  cd executor && npm start
+cd executor
+
+# Run specific tasks
+npx ts-node src/index.ts <seed1> [seed2] ...
+
+# Auto-discover and run all active tasks
+npx ts-node src/index.ts --all
 ```
 
-### How It Works
+Executor flow:
+1. Reads on-chain `TaskState` (type, schedule, fee params)
+2. Loads config from `executor/configs/{seed}.json`
+3. Starts cron job per on-chain schedule
+4. On each tick: guard check → execute task → store output → write hash on-chain
+5. Guard protects prover: rejects if escrow insufficient or estimated cost exceeds max fee
 
-1. Reads `TaskState` from Solana (task type, schedule, fee)
-2. Loads extended config from `./configs/{seed}.json`
-3. Validates config hash matches on-chain `task_hash`
-4. Starts a cron job per the on-chain schedule
-5. On each tick: x402 guard check → execute task → store output → write hash on-chain
-6. Failed on-chain writes are logged to `failures.jsonl` for retry
+## Task Config Examples
+
+### llmAnalysis
+
+```json
+{
+  "prompt": "Analyze this data and return JSON",
+  "data_source": "https://example.com/data",
+  "model": "deepseek-v4-flash",
+  "output": { "storage": "local", "path": "./outputs/{seed}/output/{cycle}.json" }
+}
+```
+
+### httpFetch
+
+```json
+{
+  "url": "https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd",
+  "method": "GET",
+  "jq_query": ".solana.usd",
+  "output": { "storage": "local", "path": "./outputs/{seed}/output/{cycle}.json" }
+}
+```
 
 ## On-Chain Program
-
-### Instructions
 
 | Instruction | Description |
 |------------|-------------|
 | `create_task` | Create task + lock USDC in escrow |
-| `record_execution` | Record result hash + pay prover |
-| `top_up` | Add more USDC to escrow |
-| `set_status` | Pause or resume a task |
-| `cancel_and_refund` | Cancel task + refund remaining USDC |
+| `record_execution` | Record result hash + API fingerprint + pay prover |
+| `top_up` | Add USDC to escrow |
+| `set_status` | Pause or resume |
+| `cancel_and_refund` | Cancel + refund remaining USDC |
 
 ### State Machine
 
@@ -177,7 +191,7 @@ Active  ←→  Paused
   ↓            ↓
   └──→ Cancelled (terminal)
   ↓
-Exhausted (terminal, auto-triggered)
+Exhausted (terminal, auto when max_executions reached)
 ```
 
 ### PDA Seeds
@@ -185,6 +199,14 @@ Exhausted (terminal, auto-triggered)
 - **TaskState**: `[b"task", owner, user_seed_bytes]`
 - **ExecutionRecord**: `[b"exec", task_pda, cycle_le_bytes]`
 - **Escrow**: Standard SPL ATA owned by TaskState PDA
+
+### Audit Trail
+
+Each execution stores:
+- `result_hash` — SHA-256 of executor output
+- `api_response_hash` — SHA-256 of raw LLM API response (verifiable)
+- `tokens_used` — actual token count from API
+- `fee_paid` — dynamically computed via tiered formula
 
 ## Project Structure
 
@@ -201,25 +223,26 @@ executor/                Agent executor (Node.js)
   src/
     index.ts             Entry point
     executor.ts          Main cron loop
-    guard.ts             x402 payment middleware
+    guard.ts             x402 guard (balance + cost check)
+    proxy-fetch.ts       Proxy-aware fetch
     tasks/               Task runners (LLM, HTTP)
     storage.ts           Output storage
-    failures.ts          Failure logging
+    failures.ts          Failure logging for retry
 
 sdk/                     TypeScript SDK
   src/
     pda.ts               PDA derivation
-    tasks.ts             Task operations
-    queries.ts           State queries
+    tasks.ts             Task operations (create/topup/pause/cancel)
+    queries.ts           State queries (getTaskState/getAllTasks/getHistory)
 
 cli/                     CLI tool
   src/
     index.ts             Commander.js entry
-    commands/            7 CLI commands
-    format.ts            Wallet/program loader
+    commands/            8 CLI commands (create/status/history/balance/topup/pause/resume/cancel)
+    format.ts            Wallet/program loader + explorer links
 
 tests/
-  nexum.ts               Anchor integration tests
+  nexum.ts               Anchor integration tests (13 tests)
 ```
 
 ## License

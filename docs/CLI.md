@@ -15,6 +15,7 @@ agent-cli --help
 | `create` | 创建链上任务 |
 | `status` | 查看任务状态 |
 | `history` | 查看执行历史 |
+| `balance` | 查看钱包 + escrow 余额 |
 | `topup` | 充值 escrow |
 | `pause` | 暂停任务 |
 | `resume` | 恢复任务 |
@@ -100,6 +101,32 @@ agent-cli create --seed sol-price --type llmAnalysis --schedule "*/5 * * * *" --
 
 # httpFetch 类型
 agent-cli create --seed api-data --type httpFetch --schedule "0 * * * *" --task-def ./configs/api-data.json --deposit 5.0
+```
+
+---
+
+## balance — 查看余额
+
+```bash
+agent-cli balance
+```
+
+显示钱包 USDC 余额和所有任务的 escrow 余额汇总。
+
+**示例输出：**
+
+```
+Wallet
+  Address:   CjnKTv7fxuEDU91n1nkcLe536kfbvV7o4cA9mJAA68Ue
+  USDC:      960.0550 USDC
+
+Tasks (23)
+  Seed                Status      Escrow          Runs
+  ────────────────────────────────────────────────────────────
+  sol-price           active      10.0000 USDC    5/∞
+  api-data            paused      5.0000 USDC     2/∞
+  test-exhaust        exhausted   28.5000 USDC    3/3
+  Total Escrow: 232.0000 USDC
 ```
 
 ---
@@ -310,31 +337,32 @@ outputs/{seed}/
 
 ## 环境变量（.env 文件）
 
-所有配置写在项目根目录 `.env`，CLI 启动时自动加载。
+从模板复制并填入你的 key：
 
 ```bash
-# Solana RPC
-RPC_URL=https://devnet.helius-rpc.com/?api-key=你的key
-
-# USDC Mint 地址
-USDC_MINT=DASZZgiGiyRQeDFtbNqjaCvve1Jmw79yV1Hwe9aySWiN
-
-# 网络代理（Node.js 原生 fetch 不走 HTTP_PROXY，CLI 已内置 undici.ProxyAgent 适配）
-HTTP_PROXY=http://10.19.10.216:7897
-HTTPS_PROXY=http://10.19.10.216:7897
+cp .env.example .env
+cp executor/.env.example executor/.env
 ```
 
-Executor 额外需要的环境变量（写在 `executor/.env`）：
+CLI 启动时自动加载 `.env`。
 
-```bash
-# DeepSeek API（用于 deepseek-v4-flash / deepseek-v4-pro）
-DEEPSEEK_API_KEY=sk-你的key
-DEEPSEEK_BASE_URL=https://api.deepseek.com
+**根目录 `.env`：**
 
-# Gemini API（用于 gemini-2.5-pro / gemini-2.5-flash / gemini-2.5-flash-lite）
-GEMINI_API_KEY=AIza你的key
-GEMINI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
-```
+| 变量 | 说明 |
+|------|------|
+| `RPC_URL` | Solana RPC 端点（建议 Helius/QuickNode） |
+| `USDC_MINT` | USDC token 地址（devnet 有默认值） |
+| `HTTP_PROXY` / `HTTPS_PROXY` | 网络代理（可选） |
+
+**`executor/.env`：**
+
+| 变量 | 说明 |
+|------|------|
+| `DEEPSEEK_API_KEY` | DeepSeek API key（deepseek-v4-flash/pro） |
+| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` |
+| `GEMINI_API_KEY` | Gemini API key（gemini-2.5-*） |
+| `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai/` |
+| `RPC_URL` | Solana RPC（同根目录） |
 
 ---
 
@@ -367,11 +395,11 @@ npx ts-node src/index.ts --all
 
 Executor 启动后：
 1. 按链上 `schedule`（cron）定时触发
-2. 抓取网页 → 发给 LLM 分析（或 HTTP + jq 提取）
-3. 结果存本地 `outputs/{seed}/output/{cycle}.json`，API 原始响应存 `outputs/{seed}/api-response/{cycle}.json`
-4. 计算 `sha256(api_response_json)` 作为指纹
-5. 结果哈希 + API 响应指纹写链上（`record_execution`），按阶梯公式扣 fee 给 prover
-6. 执行前预估 token 用量，若 escrow 余额不足则跳过执行
+2. 执行前 guard 检查：余额是否足够 + 预估费用是否超过 max_fee
+3. 抓取网页 → 发给 LLM 分析（或 HTTP + jq 提取）
+4. 结果存本地 `outputs/{seed}/output/{cycle}.json`，API 原始响应存 `outputs/{seed}/api-response/{cycle}.json`
+5. 计算 `sha256(api_response_json)` 作为指纹
+6. 结果哈希 + API 响应指纹写链上（`record_execution`），按阶梯公式扣 fee 给 prover
 
 ---
 
@@ -394,3 +422,9 @@ A: 阶梯定价：基础费覆盖 1000 token，超出部分按 token 加收，�
 
 **Q: 怎么验证链上记录的真实性？**
 A: 从 `api-response/{cycle}.json` 读取完整 API 响应，计算 `sha256` 后与链上 `api_response_hash` 比对。一致则证明记录未被篡改。
+
+**Q: Executor 显示 "Estimated cost exceeds max fee"？**
+A: 预估 token 用量 × token_rate + base_fee 超过了 max_fee_per_execution。Guard 拒绝执行以保护 prover 不亏钱。解决方案：提高 max_fee 或减少 prompt 长度。
+
+**Q: Executor 显示 "Insufficient escrow balance"？**
+A: Escrow 余额不足以支付预估费用。用 `agent-cli topup --seed <名称> --amount <金额>` 充值。
