@@ -4,6 +4,7 @@ import { PublicKey } from "@solana/web3.js";
 import * as dotenv from "dotenv";
 import * as fs from "fs";
 import { AgentExecutor } from "./executor";
+import { InsufficientFundsError, TaskNotActiveError, EstimatedCostExceedsMaxError } from "./guard";
 import { proxyFetch } from "./proxy-fetch";
 
 dotenv.config();
@@ -15,15 +16,18 @@ Nexum Agent Executor
 Usage:
   npx ts-node src/index.ts <seed1> [seed2] [seed3] ...
   npx ts-node src/index.ts --all
+  npx ts-node src/index.ts --once <seed>
 
 Options:
   --all     Auto-discover all active tasks owned by this wallet
+  --once    Run a task once and exit (debug mode, no chain write)
   --help    Show this help
 
 Examples:
   npx ts-node src/index.ts demo-llm
   npx ts-node src/index.ts task-a task-b task-c
   npx ts-node src/index.ts --all
+  npx ts-node src/index.ts --once demo-llm
 `);
 }
 
@@ -84,6 +88,31 @@ async function main() {
   const idlPath = process.env.IDL_PATH || "./idl/nexum.json";
   const idl = JSON.parse(fs.readFileSync(idlPath, "utf-8"));
   const program = new Program(idl, provider) as Program<any>;
+
+  // --once mode: run a single task once and exit (debug, no chain write)
+  if (args.includes("--once")) {
+    const seed = args.find((a) => !a.startsWith("--"));
+    if (!seed) {
+      console.error("Error: --once requires a seed argument");
+      process.exit(1);
+    }
+    const executor = new AgentExecutor(program, wallet, seed);
+    try {
+      await executor.runOnce();
+    } catch (err: any) {
+      if (err instanceof InsufficientFundsError) {
+        console.error(`[${seed}] Skipped: insufficient escrow balance`);
+      } else if (err instanceof TaskNotActiveError) {
+        console.error(`[${seed}] Skipped: task is not active`);
+      } else if (err instanceof EstimatedCostExceedsMaxError) {
+        console.error(`[${seed}] Skipped: ${err.message}`);
+      } else {
+        console.error(`[${seed}] Failed: ${err.message}`);
+      }
+      process.exit(1);
+    }
+    return;
+  }
 
   // Resolve seeds: --all or explicit args
   let seeds: string[];

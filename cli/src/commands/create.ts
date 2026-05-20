@@ -125,12 +125,21 @@ async function promptTaskDef(
       "GET",
       "POST",
     ])) as string;
+
+    let body: string | undefined;
+    if (method === "POST") {
+      const bodyInput = await ask(rl, chalk.cyan("  请求体 (JSON 字符串，可选): "));
+      if (bodyInput) body = bodyInput;
+    }
+
+    console.log(chalk.gray("  jq 查询: 从 JSON 响应中提取字段，如 .data.price（仅 JSON API 有效）"));
     const jq_query = await ask(
       rl,
-      chalk.cyan("  jq 查询 (可选，如 .data.price，回车跳过): ")
+      chalk.cyan("  jq 查询 (可选，回车跳过): ")
     );
 
     const config: any = { url, method };
+    if (body) config.body = body;
     if (jq_query) config.jq_query = jq_query;
     config.output = {
       storage: "local",
@@ -158,9 +167,11 @@ export async function createCommand(opts: CreateOptions): Promise<void> {
     let taskType = opts.type as "llmAnalysis" | "httpFetch" | undefined;
     if (!taskType) {
       taskType = (await choose(rl, chalk.cyan("任务类型:"), [
-        "llmAnalysis",
-        "httpFetch",
+        "llmAnalysis  — 抓取网页/数据，用 LLM 分析提取（适合非结构化内容）",
+        "httpFetch    — 抓取 JSON API，直接提取数据（适合结构化 API）",
       ])) as "llmAnalysis" | "httpFetch";
+    // Normalize: extract type name before "  —"
+    if (taskType.includes("—")) taskType = taskType.split("—")[0].trim() as "llmAnalysis" | "httpFetch";
     }
 
     let schedule = opts.schedule;

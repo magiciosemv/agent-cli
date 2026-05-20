@@ -13,6 +13,7 @@ agent-cli --help
 | 指令 | 作用 |
 |------|------|
 | `create` | 创建链上任务 |
+| `run` | 手动执行一次任务（调试用，不写链） |
 | `status` | 查看任务状态 |
 | `history` | 查看执行历史 |
 | `balance` | 查看钱包 + escrow 余额 |
@@ -102,6 +103,54 @@ agent-cli create --seed sol-price --type llmAnalysis --schedule "*/5 * * * *" --
 # httpFetch 类型
 agent-cli create --seed api-data --type httpFetch --schedule "0 * * * *" --task-def ./configs/api-data.json --deposit 5.0
 ```
+
+---
+
+## run — 手动执行一次任务
+
+```bash
+agent-cli run --seed <名称>
+```
+
+立即执行一次指定任务，执行完退出。**不写链**，结果只存本地，用于开发调试。
+
+| 参数 | 必填 | 说明 |
+|------|:----:|------|
+| `--seed` | 是 | 任务种子名称 |
+
+**示例：**
+
+```bash
+# 执行一次 httpsearch 任务
+agent-cli run --seed httpsearch
+
+# 执行一次 LLM 分析任务
+agent-cli run --seed demo-llm
+```
+
+**示例输出：**
+
+```
+执行任务: httpsearch
+工作目录: /home/magic/agent-cli/executor
+
+Nexum Agent Executor starting...
+[httpsearch] Task: type=httpFetch, schedule=*/2 * * * *
+[httpsearch] Guard check (est. 0 tokens)...
+[httpsearch] Running task (httpFetch)...
+[httpsearch] Result stored locally (cycle #0, tokens: 0)
+[httpsearch] Output: "..."
+执行完成
+```
+
+**与 executor 的区别：**
+
+| | `agent-cli run` | `executor --all` |
+|---|---|---|
+| 执行次数 | 一次 | 按 cron 循环 |
+| 链上写入 | 不写 | 写入执行记录 |
+| 用途 | 调试测试 | 生产运行 |
+| 退出 | 自动退出 | 持续运行 |
 
 ---
 

@@ -16,6 +16,7 @@ import { pauseCommand } from "./commands/pause";
 import { resumeCommand } from "./commands/resume";
 import { cancelCommand } from "./commands/cancel";
 import { balanceCommand } from "./commands/balance";
+import { runCommand } from "./commands/run";
 
 const program = new Command();
 
@@ -88,5 +89,12 @@ program
   .command("balance")
   .description("Show wallet USDC balance and all task escrow balances")
   .action(balanceCommand);
+
+// ─── run ──────────────────────────────────────────────
+program
+  .command("run")
+  .description("Run a task once and exit (debug mode, no chain write)")
+  .requiredOption("--seed <seed>", "Task seed identifier")
+  .action(runCommand);
 
 program.parse();

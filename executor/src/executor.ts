@@ -297,4 +297,65 @@ export class AgentExecutor {
 
     return Math.ceil((estimatedPromptTokens + estimatedOutputTokens) * safetyMultiplier);
   }
+
+  /** Run task once, store locally, do NOT write to chain. For debugging. */
+  async runOnce(): Promise<{ cycle: number; tokensUsed: number; result: any }> {
+    const accounts = this.program.account as any;
+    const taskState = await accounts.taskState.fetch(this.taskPda);
+    const taskType = Object.keys(taskState.taskType)[0];
+    const schedule = taskState.schedule as string;
+
+    console.log(`[${this.userSeed}] Task: type=${taskType}, schedule=${schedule}`);
+
+    const configPath = path.resolve(`./configs/${this.userSeed}.json`);
+    const extConfig = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+
+    // Guard check
+    const estimatedTokens = this.estimateTokens(taskType, extConfig);
+    console.log(`[${this.userSeed}] Guard check (est. ${estimatedTokens} tokens)...`);
+    await x402Guard(this.program, this.taskPda, estimatedTokens);
+
+    // Execute
+    console.log(`[${this.userSeed}] Running task (${taskType})...`);
+    let output: any;
+    let tokensUsed = 0;
+
+    if (taskType === "llmAnalysis") {
+      const llmConfig = extConfig as LlmAnalysisConfig;
+      if (!llmConfig.api_key || !llmConfig.base_url) {
+        const model = llmConfig.model || "";
+        const isGemini = model.startsWith("gemini");
+        if (!llmConfig.api_key) {
+          llmConfig.api_key = isGemini
+            ? process.env.GEMINI_API_KEY
+            : process.env.DEEPSEEK_API_KEY || process.env.LLM_API_KEY || "";
+        }
+        if (!llmConfig.base_url) {
+          llmConfig.base_url = isGemini
+            ? process.env.GEMINI_BASE_URL
+            : process.env.DEEPSEEK_BASE_URL || process.env.LLM_BASE_URL;
+        }
+      }
+      output = await this.llmRunner.run(llmConfig);
+      tokensUsed = output.metadata?.tokens_used ?? 0;
+    } else if (taskType === "httpFetch") {
+      output = await this.httpRunner.run(extConfig as HttpFetchConfig);
+    } else {
+      throw new Error(`Unknown task type: ${taskType}`);
+    }
+
+    // Store locally only (no chain write)
+    const freshState = await accounts.taskState.fetch(this.taskPda);
+    const cycle = freshState.executionsDone.toNumber();
+    const storageConfig: StorageConfig = extConfig.output || {
+      storage: "local",
+      path: `./outputs/${this.userSeed}/output/{cycle}.json`,
+    };
+    const { cid } = storeOutput(storageConfig, this.userSeed, cycle, output);
+
+    console.log(`[${this.userSeed}] Result stored locally (cycle #${cycle}, tokens: ${tokensUsed})`);
+    console.log(`[${this.userSeed}] Output: ${JSON.stringify(output.result ?? output, null, 2).slice(0, 2000)}`);
+
+    return { cycle, tokensUsed, result: output.result ?? output };
+  }
 }
