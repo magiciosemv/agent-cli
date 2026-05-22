@@ -10,6 +10,8 @@ agent-cli --help
 
 ## 指令一览
 
+### V1 指令
+
 | 指令 | 作用 |
 |------|------|
 | `create` | 创建链上任务 |
@@ -21,6 +23,28 @@ agent-cli --help
 | `pause` | 暂停任务 |
 | `resume` | 恢复任务 |
 | `cancel` | 取消任务 + 退款 |
+
+### V2 指令（Prover Market）
+
+| 指令 | 作用 |
+|------|------|
+| `register` | 注册 Prover（创建 profile + reputation PDA） |
+| `stake` | 质押 USDC 到 Staking Vault |
+| `unstake` | 解锁并提取 USDC |
+| `bid` | 对 Bidding 状态的任务出价 |
+| `assign` | 将任务分配给 Prover（owner 操作） |
+| `release` | 释放冻结资金（freeze window 过期后） |
+| `cancel-v2` | 取消 V2 任务 + 退款（扣除冻结部分） |
+| `reputation` | 查看 Prover 声誉分数 |
+
+### V2 Phase 3 指令（Challenge + Arbitration）
+
+| 指令 | 作用 |
+|------|------|
+| `challenge` | 对执行结果提出挑战 |
+| `resolve` | 仲裁者解决争议 |
+| `timeout` | 声明执行超时（permissionless） |
+| `abandon` | Prover 放弃任务（3次用户失败后） |
 
 ---
 

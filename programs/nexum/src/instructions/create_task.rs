@@ -4,6 +4,7 @@ use anchor_spl::token::{transfer_checked, Mint, Token, TokenAccount, TransferChe
 
 use crate::errors::NexumError;
 use crate::state::{TaskState, TaskStatus, TaskType};
+use crate::utils::parse_cron_interval_seconds;
 
 #[derive(Accounts)]
 #[instruction(user_seed: [u8; 32])]
@@ -86,6 +87,16 @@ pub fn create_task_handler(
     task_state.task_hash = task_hash;
     task_state.created_at = Clock::get()?.unix_timestamp;
     task_state.bump = ctx.bumps.task_state;
+
+    // V2 fields — V1 tasks use owner-as-prover, no staking/challenge
+    task_state.frozen_amount = 0;
+    task_state.lease_prover = prover;
+    task_state.lease_expiry = 0;
+    task_state.last_executed_at = 0;
+    task_state.consecutive_user_failures = 0;
+    task_state.min_stake_multiplier = 150;
+    let interval = parse_cron_interval_seconds(&task_state.schedule);
+    task_state.timeout_threshold = interval * 3;
 
     // ---- Initial deposit: CPI transfer USDC from owner to escrow ----
     if initial_deposit > 0 {

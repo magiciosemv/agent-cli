@@ -17,6 +17,18 @@ import { resumeCommand } from "./commands/resume";
 import { cancelCommand } from "./commands/cancel";
 import { balanceCommand } from "./commands/balance";
 import { runCommand } from "./commands/run";
+import { registerCommand } from "./commands/register";
+import { stakeCommand } from "./commands/stake";
+import { unstakeCommand } from "./commands/unstake";
+import { reputationCommand } from "./commands/reputation";
+import { bidCommand } from "./commands/bid";
+import { assignCommand } from "./commands/assign";
+import { challengeCommand } from "./commands/challenge";
+import { abandonCommand } from "./commands/abandon";
+import { releaseCommand } from "./commands/release";
+import { resolveCommand } from "./commands/resolve";
+import { timeoutCommand } from "./commands/timeout";
+import { cancelV2Command } from "./commands/cancel-v2";
 
 const program = new Command();
 
@@ -38,6 +50,8 @@ program
   .option("--max-fee <amount>", "Max USDC fee per execution ceiling (auto from model)")
   .option("--max-runs <number>", "Maximum executions (0 = unlimited)", "0")
   .option("--prover <pubkey>", "Optional prover public key")
+  .option("--v2", "Use V2 task creation (Bidding mode)")
+  .option("--lease-cycles <number>", "V2 lease cycles (default: 100)", "100")
   .action(createCommand);
 
 // ─── status ──────────────────────────────────────────────
@@ -96,5 +110,103 @@ program
   .description("Run a task once and exit (debug mode, no chain write)")
   .requiredOption("--seed <seed>", "Task seed identifier")
   .action(runCommand);
+
+// ─── register ──────────────────────────────────────────
+program
+  .command("register")
+  .description("Register as a Prover (creates on-chain profile + staking vault)")
+  .option("--amount <amount>", "Initial USDC stake amount")
+  .action(registerCommand);
+
+// ─── stake ─────────────────────────────────────────────
+program
+  .command("stake")
+  .description("Deposit USDC into staking vault")
+  .requiredOption("--amount <amount>", "USDC amount to stake")
+  .action(stakeCommand);
+
+// ─── unstake ───────────────────────────────────────────
+program
+  .command("unstake")
+  .description("Withdraw USDC from staking vault (must have no active leases)")
+  .requiredOption("--amount <amount>", "USDC amount to withdraw")
+  .action(unstakeCommand);
+
+// ─── reputation ────────────────────────────────────────
+program
+  .command("reputation")
+  .description("Show Prover reputation stats")
+  .option("--prover <pubkey>", "Prover public key (defaults to self)")
+  .action(reputationCommand);
+
+// ─── bid ───────────────────────────────────────────────
+program
+  .command("bid")
+  .description("View a Bidding task and its details")
+  .requiredOption("--seed <seed>", "Task seed identifier")
+  .option("--task-owner <pubkey>", "Task owner public key (defaults to self)")
+  .action(bidCommand);
+
+// ─── assign ────────────────────────────────────────────
+program
+  .command("assign")
+  .description("Assign a task lease to a Prover (Owner operation)")
+  .requiredOption("--seed <seed>", "Task seed identifier")
+  .option("--prover <pubkey>", "Prover public key to assign")
+  .option("--lease-cycles <number>", "Lease duration in execution cycles", "100")
+  .action(assignCommand);
+
+// ─── challenge ─────────────────────────────────────────
+program
+  .command("challenge")
+  .description("Challenge an execution result (requires 10 USDC dispute bond)")
+  .requiredOption("--seed <seed>", "Task seed identifier")
+  .requiredOption("--cycle <cycle>", "Execution cycle number to challenge")
+  .option("--task-owner <pubkey>", "Task owner public key (defaults to self)")
+  .action(challengeCommand);
+
+// ─── abandon ───────────────────────────────────────────
+program
+  .command("abandon")
+  .description("Abandon a task (Prover, requires 3+ consecutive user failures)")
+  .requiredOption("--seed <seed>", "Task seed identifier")
+  .option("--task-owner <pubkey>", "Task owner public key (defaults to self)")
+  .action(abandonCommand);
+
+// ─── release ──────────────────────────────────────────
+program
+  .command("release")
+  .description("Release frozen funds after freeze window expires")
+  .requiredOption("--seed <seed>", "Task seed identifier")
+  .option("--task-owner <pubkey>", "Task owner public key (defaults to self)")
+  .action(releaseCommand);
+
+// ─── resolve ──────────────────────────────────────────
+program
+  .command("resolve")
+  .description("Resolve a dispute (Arbiter operation)")
+  .requiredOption("--seed <seed>", "Task seed identifier")
+  .requiredOption("--cycle <cycle>", "Execution cycle number")
+  .requiredOption("--prover-guilty <bool>", "Prover is guilty (true/false)")
+  .option("--task-owner <pubkey>", "Task owner public key (defaults to self)")
+  .option("--prover <pubkey>", "Prover public key (defaults to self)")
+  .option("--challenger <pubkey>", "Challenger public key (for bounty distribution)")
+  .action(resolveCommand);
+
+// ─── timeout ──────────────────────────────────────────
+program
+  .command("timeout")
+  .description("Claim execution timeout penalty")
+  .requiredOption("--seed <seed>", "Task seed identifier")
+  .option("--task-owner <pubkey>", "Task owner public key (defaults to self)")
+  .option("--prover <pubkey>", "Prover public key (defaults to self)")
+  .action(timeoutCommand);
+
+// ─── cancel-v2 ────────────────────────────────────────
+program
+  .command("cancel-v2")
+  .description("Cancel a V2 task and refund remaining escrow (minus frozen)")
+  .requiredOption("--seed <seed>", "Task seed identifier")
+  .action(cancelV2Command);
 
 program.parse();

@@ -19,7 +19,8 @@
     "dotenv": "^17.4.2",
     "node-cron": "^4.2.1",
     "openai": "^6.38.0",
-    "sha.js": "^2.4.12"
+    "sha.js": "^2.4.12",
+    "tweetnacl": "^1.0.3"
   },
   "devDependencies": {
     "@types/node": "^25.8.0",

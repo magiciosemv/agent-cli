@@ -43,8 +43,8 @@ anchor build
 # Build SDK
 cd sdk && npm run build && cd ..
 
-# Run tests (13/13 passing)
-anchor test
+# Run tests (28 passing, 1 pending)
+ANCHOR_PROVIDER_URL=http://127.0.0.1:8899 ANCHOR_WALLET=~/.config/solana/id.json npx ts-mocha -p ./tsconfig.json -t 1000000 "tests/**/*.ts"
 ```
 
 ### Environment Setup
@@ -80,8 +80,11 @@ cp executor/.env.example executor/.env
 ```bash
 solana config set --url devnet
 solana airdrop 2
-anchor deploy --provider.cluster devnet
+# Use Helius RPC for reliable deployment
+anchor deploy --provider.cluster https://devnet.helius-rpc.com/?api-key=<YOUR_KEY>
 ```
+
+Deployed program: `GkjTQ6huSrT92RyDxGpQmB5Y4HrfEfEBE6wanhJZJpBX` (devnet)
 
 ## CLI Reference
 
@@ -176,6 +179,8 @@ Executor flow:
 
 ## On-Chain Program
 
+### V1 Instructions
+
 | Instruction | Description |
 |------------|-------------|
 | `create_task` | Create task + lock USDC in escrow |
@@ -184,14 +189,46 @@ Executor flow:
 | `set_status` | Pause or resume |
 | `cancel_and_refund` | Cancel + refund remaining USDC |
 
+### V2 Instructions (Prover Market)
+
+| Instruction | Description |
+|------------|-------------|
+| `register_prover` | Register prover with profile + reputation PDAs |
+| `deposit_stake` | Deposit USDC into staking vault |
+| `withdraw_stake` | Withdraw unlocked USDC from staking vault |
+| `create_task_v2` | Create task with bidding mode support |
+| `assign_task_lease` | Assign lease to winning prover (Bidding → Active) |
+| `record_execution_v2` | Execute with exclusive prover check + frozen marking |
+| `record_user_failure` | Record user-caused failure (increments counter) |
+| `release_frozen` | Release frozen funds after freeze window |
+| `release_frozen_cancelled` | Release frozen funds from cancelled task |
+| `cancel_task_v2` | Cancel V2 task + refund (minus frozen) |
+| `claim_lease_expiry` | Transition to ReBidding when lease expires |
+
+### V2 Phase 3 (Challenge + Arbitration)
+
+| Instruction | Description |
+|------------|-------------|
+| `init_arbiter_config` | Initialize 2/3 multisig arbiter config |
+| `challenge_execution` | Challenge execution within freeze window |
+| `resolve_dispute` | Arbiter resolves dispute (prover guilty/innocent) |
+| `claim_execution_timeout` | Claim timeout penalty (permissionless) |
+| `abandon_task` | Prover abandons after 3 consecutive user failures |
+
 ### State Machine
 
 ```
-Active  ←→  Paused
-  ↓            ↓
-  └──→ Cancelled (terminal)
-  ↓
-Exhausted (terminal, auto when max_executions reached)
+V1: Active ←→ Paused → Cancelled / Exhausted
+
+V2: Bidding → Active → ReBidding (lease expired / timeout / challenge)
+                  ↓
+            LeaseExpired → ReBidding
+                  ↓
+            Cancelled (terminal)
+                  ↓
+            Exhausted (terminal)
+
+Challenge: Active → Disputed → Resolved (ReBidding or back to Active)
 ```
 
 ### PDA Seeds
@@ -213,16 +250,18 @@ Each execution stores:
 ```
 programs/nexum/          Anchor program (Rust)
   src/
-    lib.rs               Program entrypoint
-    state.rs             TaskState, ExecutionRecord, enums
-    instructions/        5 instruction handlers
+    lib.rs               Program entrypoint (21 instructions)
+    state.rs             TaskState, ExecutionRecord, ProverProfile, ProverReputation, enums
+    instructions/        21 instruction handlers (V1 + V2 + Phase 3)
     errors.rs            Custom error codes
     utils.rs             user_seed encoding
+    reputation.rs        Reputation scoring (soft cap, floor, events)
 
 executor/                Agent executor (Node.js)
   src/
     index.ts             Entry point
     executor.ts          Main cron loop
+    executor-v2.ts       V2 executor (bidding + lease flow)
     guard.ts             x402 guard (balance + cost check)
     proxy-fetch.ts       Proxy-aware fetch
     tasks/               Task runners (LLM, HTTP)
@@ -232,17 +271,20 @@ executor/                Agent executor (Node.js)
 sdk/                     TypeScript SDK
   src/
     pda.ts               PDA derivation
-    tasks.ts             Task operations (create/topup/pause/cancel)
-    queries.ts           State queries (getTaskState/getAllTasks/getHistory)
+    tasks.ts             V1 task operations
+    tasks-v2.ts          V2 task operations (bidding, lease, challenge)
+    prover.ts            Prover registration + staking
+    dispute.ts           Challenge + arbitration + timeout
+    queries.ts           State queries
 
 cli/                     CLI tool
   src/
     index.ts             Commander.js entry
-    commands/            8 CLI commands (create/status/history/balance/topup/pause/resume/cancel)
+    commands/            V1 + V2 commands (create/status/register/bid/assign/stake/...)
     format.ts            Wallet/program loader + explorer links
 
 tests/
-  nexum.ts               Anchor integration tests (13 tests)
+  nexum-v2-integration.ts   28 passing integration tests
 ```
 
 ## License

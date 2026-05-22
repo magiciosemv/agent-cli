@@ -6,7 +6,7 @@ resolution = true
 skip-lint = false
 
 [programs.devnet]
-nexum = "2b8CqXPNDLxNeCgypJ3G2fbNgSua4VLGGkgtKjXCc2o5"
+nexum = "GkjTQ6huSrT92RyDxGpQmB5Y4HrfEfEBE6wanhJZJpBX"
 
 [registry]
 url = "https://api.apr.dev"

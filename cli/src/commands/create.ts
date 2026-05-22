@@ -5,6 +5,7 @@ import * as readline from "readline";
 import ora from "ora";
 import chalk from "chalk";
 import { createTask, CreateTaskParams } from "../../../sdk/dist/tasks";
+import { createTaskV2, CreateTaskV2Params } from "../../../sdk/dist/tasks-v2";
 import { loadProgram, explorerTxUrl, getProjectRoot } from "../format";
 import { PublicKey } from "@solana/web3.js";
 
@@ -18,6 +19,8 @@ interface CreateOptions {
   maxFee?: string;
   maxRuns?: string;
   prover?: string;
+  v2?: boolean;
+  leaseCycles?: string;
 }
 
 // Tiered fee structure per model
@@ -275,22 +278,47 @@ export async function createCommand(opts: CreateOptions): Promise<void> {
 
     const USDC_DECIMALS = 1e6;
 
-    const params: CreateTaskParams = {
-      seed,
-      taskType,
-      schedule,
-      taskHash: Buffer.from(taskHash),
-      prover,
-      baseFee: Math.round(feeConfig.baseFee * USDC_DECIMALS),
-      includedTokens: feeConfig.includedTokens,
-      tokenRate: Math.round(feeConfig.tokenRate * USDC_DECIMALS),
-      maxFeePerExecution: Math.round(feeConfig.maxFeePerExecution * USDC_DECIMALS),
-      maxExecutions: maxRuns,
-      initialDeposit: Math.round(deposit * USDC_DECIMALS),
-    };
+    const leaseCycles = opts.leaseCycles ? parseInt(opts.leaseCycles, 10) : 100;
 
-    spinner.text = "Sending transaction...";
-    const txSig = await createTask(program, params);
+    let txSig: string;
+
+    if (opts.v2) {
+      // V2 mode: use createTaskV2, prover defaults to Pubkey.default (Bidding)
+      const params: CreateTaskV2Params = {
+        seed,
+        taskType,
+        schedule,
+        taskHash: Buffer.from(taskHash),
+        prover: prover ?? PublicKey.default,
+        baseFee: Math.round(feeConfig.baseFee * USDC_DECIMALS),
+        includedTokens: feeConfig.includedTokens,
+        tokenRate: Math.round(feeConfig.tokenRate * USDC_DECIMALS),
+        maxFeePerExecution: Math.round(feeConfig.maxFeePerExecution * USDC_DECIMALS),
+        maxExecutions: maxRuns,
+        initialDeposit: Math.round(deposit * USDC_DECIMALS),
+        leaseCycles,
+      };
+
+      spinner.text = "Creating V2 task (Bidding mode)...";
+      txSig = await createTaskV2(program, params);
+    } else {
+      const params: CreateTaskParams = {
+        seed,
+        taskType,
+        schedule,
+        taskHash: Buffer.from(taskHash),
+        prover,
+        baseFee: Math.round(feeConfig.baseFee * USDC_DECIMALS),
+        includedTokens: feeConfig.includedTokens,
+        tokenRate: Math.round(feeConfig.tokenRate * USDC_DECIMALS),
+        maxFeePerExecution: Math.round(feeConfig.maxFeePerExecution * USDC_DECIMALS),
+        maxExecutions: maxRuns,
+        initialDeposit: Math.round(deposit * USDC_DECIMALS),
+      };
+
+      spinner.text = "Sending transaction...";
+      txSig = await createTask(program, params);
+    }
 
     spinner.succeed("Task created successfully!");
     console.log("");
@@ -305,6 +333,12 @@ export async function createCommand(opts: CreateOptions): Promise<void> {
     console.log(
       chalk.bold("Max Runs:   ") + (maxRuns > 0 ? maxRuns : "unlimited")
     );
+    if (opts.v2) {
+      console.log(chalk.bold("Mode:       ") + chalk.cyan("V2 (Bidding)"));
+      console.log(chalk.bold("Lease:      ") + leaseCycles + " cycles");
+      console.log(chalk.dim("  Task entered Bidding state. Use `agent-cli bid --seed " + seed + "` to view."));
+      console.log(chalk.dim("  Owner: use `agent-cli assign --seed " + seed + " --prover <pubkey>` to assign lease."));
+    }
     console.log(chalk.bold("Tx:         ") + chalk.cyan(txSig));
     console.log(
       chalk.bold("Explorer:   ") + chalk.underline(explorerTxUrl(txSig))
