@@ -83,25 +83,10 @@ pub fn cancel_task_v2_handler(ctx: Context<CancelTaskV2>) -> Result<()> {
     if task.lease_prover != Pubkey::default() {
         if let Some(profile) = &mut ctx.accounts.prover_profile {
             require!(profile.wallet == task.lease_prover, NexumError::NotProver);
-            // Calculate how much was locked for this task
-            let remaining_cycles = if task.max_executions == 0 {
-                100u64
-            } else {
-                task.max_executions.saturating_sub(task.executions_done)
-            };
-            let per_cycle_fee = task.max_fee_per_execution;
-            let multiplier = task.min_stake_multiplier as u64;
-            let stake_for_task = per_cycle_fee
-                .checked_mul(multiplier)
-                .ok_or(NexumError::InsufficientFunds)?
-                .checked_mul(remaining_cycles)
-                .ok_or(NexumError::InsufficientFunds)?
-                .checked_div(100)
-                .ok_or(NexumError::InsufficientFunds)?;
-
-            profile.locked_amount = profile.locked_amount.saturating_sub(stake_for_task);
+            profile.locked_amount = profile.locked_amount.saturating_sub(task.locked_stake);
         }
     }
+    task.locked_stake = 0;
 
     task.status = TaskStatus::Cancelled;
 

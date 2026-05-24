@@ -101,6 +101,24 @@ pub mod nexum {
 
     // ── V2: Bidding, Lease, Execution, Challenge ──
 
+    /// Place a bid on a task in Bidding/ReBidding state.
+    pub fn place_bid(ctx: Context<PlaceBid>) -> Result<()> {
+        instructions::place_bid::place_bid_handler(ctx)
+    }
+
+    /// Confirm task assignment (prover acknowledges the task).
+    pub fn confirm_task(ctx: Context<ConfirmTask>) -> Result<()> {
+        instructions::confirm_task::confirm_task_handler(ctx)
+    }
+
+    /// Update task parameters (owner only, Bidding/ReBidding only).
+    pub fn update_task(
+        ctx: Context<UpdateTask>,
+        lease_cycles: Option<u64>,
+    ) -> Result<()> {
+        instructions::update_task::update_task_handler(ctx, lease_cycles)
+    }
+
     /// Create a V2 task with Bidding mode support.
     pub fn create_task_v2(
         ctx: Context<CreateTaskV2>,
@@ -108,7 +126,6 @@ pub mod nexum {
         task_type: TaskType,
         schedule: String,
         task_hash: [u8; 32],
-        prover: Pubkey,
         base_fee: u64,
         included_tokens: u64,
         token_rate: u64,
@@ -118,7 +135,7 @@ pub mod nexum {
         lease_cycles: u64,
     ) -> Result<()> {
         instructions::create_task_v2::create_task_v2_handler(
-            ctx, user_seed, task_type, schedule, task_hash, prover,
+            ctx, user_seed, task_type, schedule, task_hash,
             base_fee, included_tokens, token_rate, max_fee_per_execution,
             max_executions, initial_deposit, lease_cycles,
         )
@@ -128,9 +145,8 @@ pub mod nexum {
     pub fn assign_task_lease(
         ctx: Context<AssignTaskLease>,
         prover: Pubkey,
-        lease_cycles: u64,
     ) -> Result<()> {
-        instructions::assign_task_lease::assign_task_lease_handler(ctx, prover, lease_cycles)
+        instructions::assign_task_lease::assign_task_lease_handler(ctx, prover)
     }
 
     /// Record execution V2 with exclusive prover check and frozen marking.

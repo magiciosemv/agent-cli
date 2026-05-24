@@ -50,7 +50,6 @@ pub fn create_task_v2_handler(
     task_type: TaskType,
     schedule: String,
     task_hash: [u8; 32],
-    prover: Pubkey,
     base_fee: u64,
     included_tokens: u64,
     token_rate: u64,
@@ -62,6 +61,10 @@ pub fn create_task_v2_handler(
     require!(base_fee > 0, NexumError::InvalidFee);
     require!(max_fee_per_execution >= base_fee, NexumError::MaxFeeBelowBaseFee);
     require!(schedule.len() <= 64, NexumError::ScheduleTooLong);
+    // If max_executions is set, lease_cycles must not exceed it
+    if max_executions > 0 {
+        require!(lease_cycles <= max_executions, NexumError::InvalidFee);
+    }
 
     let seed_str = std::str::from_utf8(&user_seed)
         .map_err(|_| error!(NexumError::UserSeedTooLong))?;
@@ -71,7 +74,7 @@ pub fn create_task_v2_handler(
     let task_state = &mut ctx.accounts.task_state;
 
     task_state.owner = ctx.accounts.owner.key();
-    task_state.prover = prover;
+    task_state.prover = Pubkey::default();
     task_state.user_seed = user_seed;
     task_state.task_type = task_type;
     task_state.schedule = schedule;
@@ -88,23 +91,22 @@ pub fn create_task_v2_handler(
 
     // V2 fields
     task_state.frozen_amount = 0;
-    task_state.lease_prover = prover;
+    task_state.lease_prover = Pubkey::default();
     task_state.lease_expiry = 0;
     task_state.last_executed_at = 0;
     task_state.consecutive_user_failures = 0;
     task_state.min_stake_multiplier = 150; // 1.5x
-    // PRD §4.2: timeout_threshold = schedule_interval × 3
     let interval = parse_cron_interval_seconds(&task_state.schedule);
     task_state.timeout_threshold = interval * 3;
 
-    // If prover is default, enter Bidding state; otherwise Active (V1 compat)
-    if prover == Pubkey::default() {
-        task_state.status = TaskStatus::Bidding;
-        task_state.lease_expiry = lease_cycles;
-    } else {
-        task_state.status = TaskStatus::Active;
-        task_state.lease_expiry = lease_cycles;
-    }
+    // Always enter Bidding state (no direct prover assignment)
+    task_state.status = TaskStatus::Bidding;
+
+    // V2 bidding fields
+    task_state.lease_cycles = lease_cycles;
+    task_state.prover_confirmed = false;
+    task_state.assigned_at = 0;
+    task_state.locked_stake = 0;
 
     // Initial deposit
     if initial_deposit > 0 {

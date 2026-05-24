@@ -22,6 +22,7 @@ import { stakeCommand } from "./commands/stake";
 import { unstakeCommand } from "./commands/unstake";
 import { reputationCommand } from "./commands/reputation";
 import { bidCommand } from "./commands/bid";
+import { bidsCommand } from "./commands/bids";
 import { assignCommand } from "./commands/assign";
 import { challengeCommand } from "./commands/challenge";
 import { abandonCommand } from "./commands/abandon";
@@ -29,6 +30,10 @@ import { releaseCommand } from "./commands/release";
 import { resolveCommand } from "./commands/resolve";
 import { timeoutCommand } from "./commands/timeout";
 import { cancelV2Command } from "./commands/cancel-v2";
+import { hallCommand } from "./commands/hall";
+import { myTasksCommand } from "./commands/my-tasks";
+import { confirmCommand } from "./commands/confirm";
+import { updateCommand } from "./commands/update";
 
 const program = new Command();
 
@@ -46,12 +51,9 @@ program
   .option("--schedule <schedule>", 'Cron schedule (e.g. "*/5 * * * *")')
   .option("--task-def <path>", "Path to task definition JSON (auto-generated if omitted)")
   .option("--deposit <amount>", "Initial USDC deposit (default: 10.0)")
-  .option("--fee <amount>", "USDC fee per execution (auto from model)")
   .option("--max-fee <amount>", "Max USDC fee per execution ceiling (auto from model)")
   .option("--max-runs <number>", "Maximum executions (0 = unlimited)", "0")
-  .option("--prover <pubkey>", "Optional prover public key")
-  .option("--v2", "Use V2 task creation (Bidding mode)")
-  .option("--lease-cycles <number>", "V2 lease cycles (default: 100)", "100")
+  .option("--lease-cycles <number>", "Lease cycles per prover (default: 100)", "100")
   .action(createCommand);
 
 // ─── status ──────────────────────────────────────────────
@@ -139,22 +141,56 @@ program
   .option("--prover <pubkey>", "Prover public key (defaults to self)")
   .action(reputationCommand);
 
+// ─── hall ──────────────────────────────────────────────
+program
+  .command("hall")
+  .description("View the Task Hall — all tasks available for bidding")
+  .action(hallCommand);
+
 // ─── bid ───────────────────────────────────────────────
 program
   .command("bid")
-  .description("View a Bidding task and its details")
+  .description("Place a bid on a task (Prover operation)")
   .requiredOption("--seed <seed>", "Task seed identifier")
-  .option("--task-owner <pubkey>", "Task owner public key (defaults to self)")
+  .requiredOption("--task-owner <pubkey>", "Task owner public key")
   .action(bidCommand);
+
+// ─── bids ──────────────────────────────────────────────
+program
+  .command("bids")
+  .description("View all bids for a task (Owner operation)")
+  .requiredOption("--seed <seed>", "Task seed identifier")
+  .action(bidsCommand);
 
 // ─── assign ────────────────────────────────────────────
 program
   .command("assign")
   .description("Assign a task lease to a Prover (Owner operation)")
   .requiredOption("--seed <seed>", "Task seed identifier")
-  .option("--prover <pubkey>", "Prover public key to assign")
-  .option("--lease-cycles <number>", "Lease duration in execution cycles", "100")
+  .option("--prover <pubkey>", "Prover public key to assign (interactive if omitted)")
   .action(assignCommand);
+
+// ─── confirm ───────────────────────────────────────────
+program
+  .command("confirm")
+  .description("Confirm task assignment (Prover operation)")
+  .requiredOption("--seed <seed>", "Task seed identifier")
+  .requiredOption("--task-owner <pubkey>", "Task owner public key")
+  .action(confirmCommand);
+
+// ─── my-tasks ──────────────────────────────────────────
+program
+  .command("my-tasks")
+  .description("View tasks where you are the lease prover")
+  .action(myTasksCommand);
+
+// ─── update ────────────────────────────────────────────
+program
+  .command("update")
+  .description("Update task parameters (Owner, Bidding/ReBidding only)")
+  .requiredOption("--seed <seed>", "Task seed identifier")
+  .option("--lease-cycles <number>", "New lease cycles value")
+  .action(updateCommand);
 
 // ─── challenge ─────────────────────────────────────────
 program

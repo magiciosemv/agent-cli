@@ -2,7 +2,7 @@ use anchor_lang::prelude::*;
 use anchor_spl::token::TokenAccount;
 
 use crate::errors::NexumError;
-use crate::state::{ExecutionRecord, TaskState, TaskStatus};
+use crate::state::{ExecutionRecord, ProverProfile, TaskState, TaskStatus};
 
 #[derive(Accounts)]
 #[instruction(cycle: u64)]
@@ -32,6 +32,14 @@ pub struct RecordExecutionV2<'info> {
         constraint = escrow.key() == task_state.escrow @ NexumError::InvalidEscrow,
     )]
     pub escrow: Account<'info, TokenAccount>,
+
+    /// Prover profile (optional, used to unlock stake when Exhausted).
+    #[account(
+        mut,
+        seeds = [b"prover", prover.key().as_ref()],
+        bump = prover_profile.bump,
+    )]
+    pub prover_profile: Account<'info, ProverProfile>,
 
     pub system_program: Program<'info, System>,
 }
@@ -101,10 +109,16 @@ pub fn record_execution_v2_handler(
     task.frozen_amount = new_frozen;
     task.executions_done += 1;
     task.last_executed_at = Clock::get()?.unix_timestamp;
+    task.prover_confirmed = true;
 
     // Mark as exhausted if reached max_executions
     if task.max_executions > 0 && task.executions_done >= task.max_executions {
         task.status = TaskStatus::Exhausted;
+
+        // Unlock prover's stake using the stored locked_stake amount
+        let profile = &mut ctx.accounts.prover_profile;
+        profile.locked_amount = profile.locked_amount.saturating_sub(task.locked_stake);
+        task.locked_stake = 0;
     }
 
     // Reset consecutive user failures on successful execution

@@ -50,3 +50,19 @@ export function deriveExecutionRecordPda(
     programId
   );
 }
+
+/**
+ * Derive the Bid PDA.
+ *
+ * Seeds: ["bid", taskPda, prover]
+ */
+export function deriveBidPda(
+  taskPda: PublicKey,
+  prover: PublicKey,
+  programId: PublicKey
+): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("bid"), taskPda.toBuffer(), prover.toBuffer()],
+    programId
+  );
+}

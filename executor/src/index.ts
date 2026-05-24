@@ -44,15 +44,94 @@ interface DiscoveredTask {
   owner: PublicKey;
 }
 
+const FREEZE_WINDOW_SECONDS = 3600;
+
+/**
+ * Auto-release frozen funds for tasks where freeze window has expired.
+ * Scans all tasks with frozen_amount > 0.
+ */
+async function autoReleaseFrozen(program: Program<any>, wallet: anchor.Wallet): Promise<void> {
+  try {
+    const allTasks = await (program.account as any).taskState.all();
+    if (!allTasks || !Array.isArray(allTasks)) return;
+
+    const now = Math.floor(Date.now() / 1000);
+
+    for (const acc of allTasks) {
+      try {
+        const task = acc?.account;
+        if (!task) continue;
+        const frozen = task.frozenAmount?.toNumber?.() ?? 0;
+        if (frozen <= 0) continue;
+
+        const lastExecuted = task.lastExecutedAt?.toNumber?.() ?? 0;
+        if (now < lastExecuted + FREEZE_WINDOW_SECONDS) continue;
+
+        const leaseProver = task.leaseProver;
+        if (!leaseProver || leaseProver.equals(PublicKey.default)) continue;
+
+        const seed = Buffer.from(task.userSeed).toString("utf-8").replace(/\0+$/, "");
+
+        try {
+          const { releaseFrozen } = await import("./release-frozen-helper");
+          await releaseFrozen(program, acc.publicKey, task.escrow, leaseProver, task.owner);
+          console.log(`[auto-release] Released ${frozen / 1e6} USDC for task "${seed}"`);
+        } catch (err: any) {
+          console.error(`[auto-release] Failed for "${seed}": ${err.message}`);
+        }
+      } catch (err: any) {
+        // Skip individual task errors
+      }
+    }
+  } catch (err: any) {
+    console.error(`[auto-release] Scan failed: ${err.message}`);
+  }
+}
+
+/**
+ * Auto-confirm tasks where this wallet is the assigned prover but hasn't confirmed yet.
+ */
+async function autoConfirmTasks(program: Program<any>, wallet: anchor.Wallet): Promise<void> {
+  try {
+    const allTasks = await (program.account as any).taskState.all();
+    if (!allTasks || !Array.isArray(allTasks)) return;
+
+    for (const acc of allTasks) {
+      try {
+        const task = acc?.account;
+        if (!task) continue;
+
+        const leaseProver = task.leaseProver;
+        if (!leaseProver || !leaseProver.equals(wallet.publicKey)) continue;
+
+        const proverConfirmed = task.proverConfirmed ?? false;
+        if (proverConfirmed) continue;
+
+        const status = Object.keys(task.status)[0];
+        if (status !== "active") continue;
+
+        const seed = Buffer.from(task.userSeed).toString("utf-8").replace(/\0+$/, "");
+
+        await (program.methods as any)
+          .confirmTask()
+          .accounts({
+            prover: wallet.publicKey,
+            taskState: acc.publicKey,
+          })
+          .rpc();
+        console.log(`[auto-confirm] Confirmed task "${seed}"`);
+      } catch (err: any) {
+        // Skip individual task errors
+      }
+    }
+  } catch (err: any) {
+    console.error(`[auto-confirm] Scan failed: ${err.message}`);
+  }
+}
+
 async function discoverSeeds(program: Program<any>, wallet: anchor.Wallet): Promise<DiscoveredTask[]> {
-  const accounts = await (program.account as any).taskState.all([
-    {
-      memcmp: {
-        offset: 8, // skip discriminator
-        bytes: wallet.publicKey.toBase58(),
-      },
-    },
-  ]);
+  // Fetch all tasks (no memcmp filter - we filter client-side)
+  const accounts = await (program.account as any).taskState.all();
 
   const tasks: DiscoveredTask[] = [];
 
@@ -60,19 +139,19 @@ async function discoverSeeds(program: Program<any>, wallet: anchor.Wallet): Prom
     const status = Object.keys(acc.account.status)[0];
     const seed = Buffer.from(acc.account.userSeed).toString("utf-8").replace(/\0+$/, "");
     const leaseProver = acc.account.leaseProver as PublicKey;
+    const owner = acc.account.owner as PublicKey;
 
-    // Determine V1 vs V2: V2 tasks have a non-default leaseProver
+    // V2 tasks: run if we hold the lease and status is Active
     const isV2 = !leaseProver.equals(PublicKey.default);
-
     if (isV2) {
-      // V2 tasks: only run if we hold the lease, skip Bidding/ReBidding
-      if (status === "bidding" || status === "reBidding") continue;
-      if (!leaseProver.equals(wallet.publicKey)) continue;
-      tasks.push({ seed, version: "v2", owner: acc.account.owner });
-    } else {
-      // V1 tasks: only run if active
       if (status !== "active") continue;
-      tasks.push({ seed, version: "v1", owner: acc.account.owner });
+      if (!leaseProver.equals(wallet.publicKey)) continue;
+      tasks.push({ seed, version: "v2", owner });
+    } else {
+      // V1 tasks: run if we are the owner and status is Active
+      if (status !== "active") continue;
+      if (!owner.equals(wallet.publicKey)) continue;
+      tasks.push({ seed, version: "v1", owner });
     }
   }
 
@@ -170,10 +249,50 @@ async function main() {
   // Resolve seeds: --all or explicit args
   if (args.includes("--all")) {
     console.log("Discovering active tasks on-chain...");
-    const tasks = await discoverSeeds(program, wallet);
+
+    // Auto-confirm any unconfirmed tasks assigned to us
+    await autoConfirmTasks(program, wallet);
+
+    // Auto-release frozen funds for expired freeze windows
+    await autoReleaseFrozen(program, wallet);
+
+    let tasks = await discoverSeeds(program, wallet);
+
+    const activeSeeds = new Set<string>();
+    const startTask = async (task: DiscoveredTask) => {
+      if (activeSeeds.has(task.seed)) return;
+      activeSeeds.add(task.seed);
+      console.log(`[executor] Starting task: ${task.seed} (${task.version})`);
+      const executor = task.version === "v1"
+        ? new AgentExecutor(program, wallet, task.seed)
+        : new AgentExecutorV2(program, wallet, task.seed, task.owner);
+      executor.start().catch(err => {
+        console.error(`[${task.seed}] Executor error: ${err.message}`);
+      });
+    };
+
+    // Background scan: auto-confirm, auto-release, then re-discover tasks
+    const backgroundScan = async () => {
+      await autoConfirmTasks(program, wallet);
+      await autoReleaseFrozen(program, wallet);
+
+      // Re-scan for newly confirmed tasks
+      try {
+        const newTasks = await discoverSeeds(program, wallet);
+        for (const task of newTasks) {
+          await startTask(task);
+        }
+      } catch (err: any) {
+        console.error(`[rescan] Discovery failed: ${err.message}`);
+      }
+    };
+
     if (tasks.length === 0) {
       console.log("No active tasks found for this wallet.");
-      process.exit(0);
+      console.log("Running background scan (auto-confirm + auto-release + rescan) every 30s...");
+      await backgroundScan(); // run once immediately
+      setInterval(backgroundScan, 30_000);
+      return;
     }
 
     const v1Tasks = tasks.filter(t => t.version === "v1");
@@ -186,20 +305,17 @@ async function main() {
       console.log(`V2 tasks (${v2Tasks.length}): ${v2Tasks.map(t => t.seed).join(", ")}`);
     }
 
-    const executors: Promise<void>[] = [];
-
-    for (const task of v1Tasks) {
-      const executor = new AgentExecutor(program, wallet, task.seed);
-      executors.push(executor.start());
+    // Start all discovered tasks
+    for (const task of tasks) {
+      await startTask(task);
     }
 
-    for (const task of v2Tasks) {
-      const executor = new AgentExecutorV2(program, wallet, task.seed, task.owner);
-      executors.push(executor.start());
-    }
+    // Background scan for new tasks every 30s
+    setInterval(backgroundScan, 30_000);
 
-    await Promise.all(executors);
-    console.log(`Executor running ${tasks.length} task(s) (V1: ${v1Tasks.length}, V2: ${v2Tasks.length}). Press Ctrl+C to stop.`);
+    // Keep process alive
+    console.log(`Executor running ${tasks.length} task(s). Background scan every 30s. Press Ctrl+C to stop.`);
+    await new Promise(() => {}); // block forever
   } else {
     const seeds = args.filter((a) => !a.startsWith("--"));
 

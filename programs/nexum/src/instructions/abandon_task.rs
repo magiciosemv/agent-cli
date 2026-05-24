@@ -90,24 +90,10 @@ pub fn abandon_task_handler(ctx: Context<AbandonTask>) -> Result<()> {
         task.frozen_amount = 0;
     }
 
-    // Unlock prover's stake
+    // Unlock prover's stake using stored locked_stake
     let profile = &mut ctx.accounts.prover_profile;
-    let remaining_cycles = if task.max_executions == 0 {
-        100u64
-    } else {
-        task.max_executions.saturating_sub(task.executions_done)
-    };
-    let multiplier = task.min_stake_multiplier as u64;
-    let per_task_stake = task
-        .max_fee_per_execution
-        .checked_mul(multiplier)
-        .ok_or(NexumError::InsufficientFunds)?
-        .checked_mul(remaining_cycles)
-        .ok_or(NexumError::InsufficientFunds)?
-        .checked_div(100)
-        .ok_or(NexumError::InsufficientFunds)?;
-
-    profile.locked_amount = profile.locked_amount.saturating_sub(per_task_stake);
+    profile.locked_amount = profile.locked_amount.saturating_sub(task.locked_stake);
+    task.locked_stake = 0;
 
     // Update reputation: Abandon (no score change)
     let reputation = &mut ctx.accounts.prover_reputation;
@@ -118,9 +104,8 @@ pub fn abandon_task_handler(ctx: Context<AbandonTask>) -> Result<()> {
     task.lease_prover = Pubkey::default();
 
     msg!(
-        "Prover abandoned task. Frozen {} refunded to owner. Stake unlocked: {}",
-        frozen,
-        per_task_stake
+        "Prover abandoned task. Frozen {} refunded to owner. Stake unlocked.",
+        frozen
     );
 
     Ok(())

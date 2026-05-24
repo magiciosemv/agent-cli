@@ -4,3 +4,6 @@ export * from "./tasks-v2";
 export * from "./queries";
 export * from "./prover";
 export * from "./dispute";
+export * from "./bid";
+export * from "./confirm";
+export * from "./update";

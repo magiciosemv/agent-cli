@@ -5,6 +5,9 @@ use crate::errors::NexumError;
 use crate::reputation::{update_reputation, ReputationEvent};
 use crate::state::{ProverProfile, ProverReputation, StakingVault, TaskState, TaskStatus};
 
+/// 5-minute confirmation window (seconds).
+const CONFIRM_WINDOW_SECONDS: i64 = 300;
+
 #[derive(Accounts)]
 pub struct ClaimExecutionTimeout<'info> {
     /// Owner or Watcher can call (permissionless).
@@ -68,7 +71,33 @@ pub fn claim_execution_timeout_handler(
     let task = &mut ctx.accounts.task_state;
     let now = Clock::get()?.unix_timestamp;
 
-    // PRD §4.2: timeout threshold is hardcoded from schedule (interval × 3)
+    if !task.prover_confirmed {
+        // Phase 1: Prover has NOT confirmed yet
+        // Check 5-minute confirmation window
+        require!(
+            now - task.assigned_at > CONFIRM_WINDOW_SECONDS,
+            NexumError::NotTimedOut
+        );
+
+        // Unlock prover's stake using stored locked_stake
+        let profile = &mut ctx.accounts.prover_profile;
+        profile.locked_amount = profile.locked_amount.saturating_sub(task.locked_stake);
+
+        // Window expired → ReBidding, NO penalty, NO reputation change
+        task.status = TaskStatus::ReBidding;
+        task.lease_prover = Pubkey::default();
+        task.prover_confirmed = false;
+        task.assigned_at = 0;
+        task.locked_stake = 0;
+
+        msg!(
+            "Confirmation window expired. Task → ReBidding. Stake unlocked. No penalty."
+        );
+
+        return Ok(());
+    }
+
+    // Phase 2: Prover confirmed — normal timeout logic
     let timeout_threshold = task.timeout_threshold;
     require!(
         timeout_threshold > 0 && now - task.last_executed_at > timeout_threshold,
@@ -110,7 +139,6 @@ pub fn claim_execution_timeout_handler(
     }
 
     // Timeout penalty: max_fee_per_execution × 3
-    // PRD §4.2: penalty comes from prover's locked stake (not user escrow)
     let penalty = task
         .max_fee_per_execution
         .checked_mul(3)
@@ -147,24 +175,9 @@ pub fn claim_execution_timeout_handler(
         vault_account.total_staked = vault_account.total_staked.saturating_sub(actual_penalty);
     }
 
-    // Unlock prover's stake for this task
+    // Unlock prover's stake using stored locked_stake
     let profile = &mut ctx.accounts.prover_profile;
-    let remaining_cycles = if task.max_executions == 0 {
-        100u64
-    } else {
-        task.max_executions.saturating_sub(task.executions_done)
-    };
-    let multiplier = task.min_stake_multiplier as u64;
-    let per_task_stake = task
-        .max_fee_per_execution
-        .checked_mul(multiplier)
-        .ok_or(NexumError::InsufficientFunds)?
-        .checked_mul(remaining_cycles)
-        .ok_or(NexumError::InsufficientFunds)?
-        .checked_div(100)
-        .ok_or(NexumError::InsufficientFunds)?;
-
-    profile.locked_amount = profile.locked_amount.saturating_sub(per_task_stake);
+    profile.locked_amount = profile.locked_amount.saturating_sub(task.locked_stake);
     profile.stake_amount = profile.stake_amount.saturating_sub(actual_penalty);
 
     // Update reputation: Timeout
@@ -175,6 +188,9 @@ pub fn claim_execution_timeout_handler(
     task.status = TaskStatus::ReBidding;
     task.lease_prover = Pubkey::default();
     task.consecutive_user_failures = 0;
+    task.prover_confirmed = false;
+    task.assigned_at = 0;
+    task.locked_stake = 0;
 
     msg!(
         "Timeout claimed. Penalty: {} from prover stake → owner. Task → ReBidding.",

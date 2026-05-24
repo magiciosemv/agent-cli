@@ -4,10 +4,10 @@ import { deriveTaskPda, deriveExecutionRecordPda } from "./pda";
 import { deriveDisputePda, type DisputeInfo } from "./dispute";
 import { getAccount } from "@solana/spl-token";
 
-// New-format TaskState is 295 bytes; old (flat-fee) is 271 bytes.
-// New-format ExecutionRecord is 433 bytes; old is 261 bytes.
-// We filter by the new size so the borsh decoder never sees legacy layouts.
-const TASK_STATE_NEW_SIZE = 295;
+// V2 TaskState with bidding fields + locked_stake:
+// 361 + 8 (lease_cycles) + 1 (prover_confirmed) + 8 (assigned_at) + 8 (locked_stake) = 386 bytes
+// Old V2 (no bidding fields): 361 bytes; V1 tiered-fee: 295; old flat-fee: 271.
+const TASK_STATE_NEW_SIZE = 386;
 const EXECUTION_RECORD_NEW_SIZE = 433;
 
 export interface TaskInfo {
@@ -33,6 +33,10 @@ export interface TaskInfo {
   consecutiveUserFailures: number;
   minStakeMultiplier: number;
   timeoutThreshold: number;
+  // V2 bidding fields
+  leaseCycles: number;
+  proverConfirmed: boolean;
+  assignedAt: number;
 }
 
 export interface ExecutionInfo {
@@ -100,6 +104,9 @@ export async function getTaskState(
     consecutiveUserFailures: taskState.consecutiveUserFailures ?? 0,
     minStakeMultiplier: taskState.minStakeMultiplier ?? 0,
     timeoutThreshold: taskState.timeoutThreshold?.toNumber() ?? 0,
+    leaseCycles: taskState.leaseCycles?.toNumber() ?? 100,
+    proverConfirmed: taskState.proverConfirmed ?? false,
+    assignedAt: taskState.assignedAt?.toNumber() ?? 0,
   };
 }
 
@@ -177,6 +184,9 @@ export async function getAllTasks(
       consecutiveUserFailures: task.consecutiveUserFailures ?? 0,
       minStakeMultiplier: task.minStakeMultiplier ?? 0,
       timeoutThreshold: task.timeoutThreshold?.toNumber() ?? 0,
+      leaseCycles: task.leaseCycles?.toNumber() ?? 100,
+      proverConfirmed: task.proverConfirmed ?? false,
+      assignedAt: task.assignedAt?.toNumber() ?? 0,
     });
   }
 
@@ -243,6 +253,9 @@ export async function getAllBiddingTasks(
       consecutiveUserFailures: task.consecutiveUserFailures ?? 0,
       minStakeMultiplier: task.minStakeMultiplier ?? 0,
       timeoutThreshold: task.timeoutThreshold?.toNumber() ?? 0,
+      leaseCycles: task.leaseCycles?.toNumber() ?? 100,
+      proverConfirmed: task.proverConfirmed ?? false,
+      assignedAt: task.assignedAt?.toNumber() ?? 0,
     });
   }
 
@@ -311,6 +324,9 @@ export async function getProverTasks(
       consecutiveUserFailures: task.consecutiveUserFailures ?? 0,
       minStakeMultiplier: task.minStakeMultiplier ?? 0,
       timeoutThreshold: task.timeoutThreshold?.toNumber() ?? 0,
+      leaseCycles: task.leaseCycles?.toNumber() ?? 100,
+      proverConfirmed: task.proverConfirmed ?? false,
+      assignedAt: task.assignedAt?.toNumber() ?? 0,
     });
   }
 

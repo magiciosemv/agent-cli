@@ -1,7 +1,7 @@
 use anchor_lang::prelude::*;
 
 use crate::errors::NexumError;
-use crate::state::{TaskState, TaskStatus, ProverProfile, ProverReputation};
+use crate::state::{Bid, TaskState, TaskStatus, ProverProfile, ProverReputation};
 
 #[derive(Accounts)]
 pub struct AssignTaskLease<'info> {
@@ -13,6 +13,16 @@ pub struct AssignTaskLease<'info> {
         constraint = task_state.owner == owner.key() @ NexumError::NotOwner,
     )]
     pub task_state: Account<'info, TaskState>,
+
+    /// The prover's bid PDA (must exist for this task).
+    /// Closed after assignment (rent returned to owner).
+    #[account(
+        mut,
+        close = owner,
+        constraint = bid.task_state == task_state.key() @ NexumError::NotProver,
+        constraint = bid.prover == prover_profile.wallet @ NexumError::NotProver,
+    )]
+    pub bid: Account<'info, Bid>,
 
     #[account(
         mut,
@@ -29,7 +39,6 @@ pub struct AssignTaskLease<'info> {
 pub fn assign_task_lease_handler(
     ctx: Context<AssignTaskLease>,
     prover: Pubkey,
-    lease_cycles: u64,
 ) -> Result<()> {
     let task = &mut ctx.accounts.task_state;
     let profile = &mut ctx.accounts.prover_profile;
@@ -44,22 +53,16 @@ pub fn assign_task_lease_handler(
     // Verify prover matches the profile
     require!(profile.wallet == prover, NexumError::NotProver);
 
-    // Calculate per-task stake requirement:
-    // per_cycle_fee = base_fee (minimum), remaining_cycles = max_executions - executions_done
-    // stake_required = per_cycle_fee * min_stake_multiplier / 100 * remaining_cycles
-    let remaining_cycles = if task.max_executions == 0 {
-        // Unlimited: use a reasonable default (e.g., 100 cycles)
-        100u64
-    } else {
-        task.max_executions.saturating_sub(task.executions_done)
-    };
+    // Read lease_cycles from chain
+    let lease_cycles = task.lease_cycles;
 
+    // Calculate per-task stake requirement (always use lease_cycles for symmetry)
     let per_cycle_fee = task.max_fee_per_execution;
-    let multiplier = task.min_stake_multiplier as u64; // 150 = 1.5x
+    let multiplier = task.min_stake_multiplier as u64;
     let stake_required = per_cycle_fee
         .checked_mul(multiplier)
         .ok_or(NexumError::InsufficientFunds)?
-        .checked_mul(remaining_cycles)
+        .checked_mul(lease_cycles)
         .ok_or(NexumError::InsufficientFunds)?
         .checked_div(100)
         .ok_or(NexumError::InsufficientFunds)?;
@@ -80,14 +83,20 @@ pub fn assign_task_lease_handler(
     // Assign the lease
     task.lease_prover = prover;
     task.status = TaskStatus::Active;
-    // lease_expiry = current cycle + lease_cycles (absolute expiry cycle)
     task.lease_expiry = task.executions_done + lease_cycles;
 
+    // Store locked stake for exact unlock later
+    task.locked_stake = stake_required;
+
+    // Set confirmation state
+    task.prover_confirmed = false;
+    task.assigned_at = Clock::get()?.unix_timestamp;
+
     msg!(
-        "Lease assigned to {} with stake locked: {} (required: {})",
+        "Lease assigned to {} with stake locked: {} (lease_cycles: {})",
         prover,
-        profile.locked_amount,
-        stake_required
+        stake_required,
+        lease_cycles
     );
 
     Ok(())

@@ -16,7 +16,9 @@ import {
   getAccount,
   createAssociatedTokenAccountInstruction,
   createMintToInstruction,
+  getAssociatedTokenAddressSync,
   TOKEN_PROGRAM_ID,
+  ASSOCIATED_TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
 import { expect } from "chai";
 import { Keypair, SystemProgram, PublicKey } from "@solana/web3.js";
@@ -209,7 +211,6 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
         { llmAnalysis: {} },
         "0 */6 * * *",
         Array.from(taskHash),
-        PublicKey.default, // Bidding
         new BN(100_000), // base_fee
         new BN(0),
         new BN(0),
@@ -231,15 +232,50 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
       } as any)
       .rpc();
 
-    // Assign lease
+    // Place bid (prover must bid before being assigned)
+    const [bidPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from("bid"), taskPda.toBuffer(), proverKp.publicKey.toBuffer()],
+      program.programId
+    );
+    try {
+      await program.methods
+        .placeBid()
+        .accounts({
+          prover: proverKp.publicKey,
+          taskState: taskPda,
+          bid: bidPda,
+          proverProfile: proverProfile,
+          systemProgram: SystemProgram.programId,
+        } as any)
+        .signers([proverKp])
+        .rpc();
+    } catch (e: any) {
+      // Ignore if bid already exists
+      if (!e.error?.errorCode?.code?.includes("already in use") && !e.toString().includes("already in use")) {
+        throw e;
+      }
+    }
+
+    // Assign lease (owner assigns, prover already bid)
     await program.methods
-      .assignTaskLease(proverKp.publicKey, new BN(maxExecutions))
+      .assignTaskLease(proverKp.publicKey)
       .accounts({
         owner: authority.publicKey,
         taskState: taskPda,
+        bid: bidPda,
         proverProfile: proverProfile,
         proverReputation: proverReputation,
       } as any)
+      .rpc();
+
+    // Confirm task (prover confirms assignment)
+    await program.methods
+      .confirmTask()
+      .accounts({
+        prover: proverKp.publicKey,
+        taskState: taskPda,
+      } as any)
+      .signers([proverKp])
       .rpc();
 
     // Execute cycle 0
@@ -263,6 +299,7 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
         taskState: taskPda,
         executionRecord: execRecord,
         escrow: escrowAta,
+        proverProfile: proverProfile,
         systemProgram: SystemProgram.programId,
       } as any)
       .signers([proverKp])
@@ -294,6 +331,42 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
     tx.feePayer = authority.publicKey;
     tx.partialSign(arbiterKeypair);
     return await provider.sendAndConfirm(tx);
+  }
+
+  /**
+   * Wrapper for getOrCreateAssociatedTokenAccount that handles the
+   * instanceof check failure in @solana/spl-token.
+   */
+  async function safeGetOrCreateAta(
+    mint: PublicKey,
+    owner: PublicKey
+  ): Promise<{ address: PublicKey }> {
+    try {
+      return await getOrCreateAssociatedTokenAccount(
+        provider.connection,
+        (authority as any).payer,
+        mint,
+        owner
+      );
+    } catch (e: any) {
+      // instanceof check may fail across module boundaries
+      if (e.name === "TokenAccountNotFoundError") {
+        const ataAddr = getAssociatedTokenAddressSync(mint, owner);
+        try {
+          await getAccount(provider.connection, ataAddr);
+          return { address: ataAddr };
+        } catch {
+          const ix = createAssociatedTokenAccountInstruction(
+            authority.publicKey, ataAddr, owner, mint
+          );
+          const sig = await provider.sendAndConfirm(
+            new anchor.web3.Transaction().add(ix), []
+          );
+          return { address: ataAddr };
+        }
+      }
+      throw e;
+    }
   }
 
   // ---------- Setup ----------
@@ -344,12 +417,7 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
     }
 
     // Fund and create token accounts for authority
-    const authorityAta = await getOrCreateAssociatedTokenAccount(
-      provider.connection,
-      (authority as any).payer,
-      usdcMint,
-      authority.publicKey
-    );
+    const authorityAta = await safeGetOrCreateAta(usdcMint, authority.publicKey);
     authorityTokenAccount = authorityAta.address;
     await mintTo(
       provider.connection,
@@ -372,12 +440,7 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
       ),
       []
     );
-    const proverAta = await getOrCreateAssociatedTokenAccount(
-      provider.connection,
-      (authority as any).payer,
-      usdcMint,
-      proverKeypair.publicKey
-    );
+    const proverAta = await safeGetOrCreateAta(usdcMint, proverKeypair.publicKey);
     proverTokenAccount = proverAta.address;
     await mintTo(
       provider.connection,
@@ -400,12 +463,7 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
       ),
       []
     );
-    const prover2Ata = await getOrCreateAssociatedTokenAccount(
-      provider.connection,
-      (authority as any).payer,
-      usdcMint,
-      prover2Keypair.publicKey
-    );
+    const prover2Ata = await safeGetOrCreateAta(usdcMint, prover2Keypair.publicKey);
     prover2TokenAccount = prover2Ata.address;
     await mintTo(
       provider.connection,
@@ -428,12 +486,7 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
       ),
       []
     );
-    const challengerAta = await getOrCreateAssociatedTokenAccount(
-      provider.connection,
-      (authority as any).payer,
-      usdcMint,
-      challengerKeypair.publicKey
-    );
+    const challengerAta = await safeGetOrCreateAta(usdcMint, challengerKeypair.publicKey);
     challengerTokenAccount = challengerAta.address;
     await mintTo(
       provider.connection,
@@ -573,12 +626,7 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
         ),
         []
       );
-      const ata = await getOrCreateAssociatedTokenAccount(
-        provider.connection,
-        (authority as any).payer,
-        usdcMint,
-        lifecycleProver.publicKey
-      );
+      const ata = await safeGetOrCreateAta(usdcMint, lifecycleProver.publicKey);
       lifecycleToken = ata.address;
       await mintTo(
         provider.connection,
@@ -729,7 +777,6 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
           { llmAnalysis: {} },
           "0 */6 * * *",
           Array.from(taskHash),
-          PublicKey.default, // Bidding mode
           new BN(100_000), // base_fee
           new BN(0),
           new BN(0),
@@ -761,14 +808,42 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
     it("should assign lease with sufficient stake", async () => {
       const taskPda = await taskPdaFor(BID_SEED);
 
+      // Prover must place a bid first
+      const [bidPda] = PublicKey.findProgramAddressSync(
+        [Buffer.from("bid"), taskPda.toBuffer(), proverKeypair.publicKey.toBuffer()],
+        program.programId
+      );
       await program.methods
-        .assignTaskLease(proverKeypair.publicKey, new BN(10))
+        .placeBid()
+        .accounts({
+          prover: proverKeypair.publicKey,
+          taskState: taskPda,
+          bid: bidPda,
+          proverProfile: proverProfilePda,
+          systemProgram: SystemProgram.programId,
+        } as any)
+        .signers([proverKeypair])
+        .rpc();
+
+      await program.methods
+        .assignTaskLease(proverKeypair.publicKey)
         .accounts({
           owner: authority.publicKey,
           taskState: taskPda,
+          bid: bidPda,
           proverProfile: proverProfilePda,
           proverReputation: proverReputationPda,
         } as any)
+        .rpc();
+
+      // Prover confirms the task assignment
+      await program.methods
+        .confirmTask()
+        .accounts({
+          prover: proverKeypair.publicKey,
+          taskState: taskPda,
+        } as any)
+        .signers([proverKeypair])
         .rpc();
 
       const task = await program.account.taskState.fetch(taskPda);
@@ -782,22 +857,32 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
       expect(profile.lockedAmount.toNumber()).to.be.greaterThan(0);
     });
 
-    it("should reject assigning lease when task is not in Bidding state", async () => {
+    it("should reject placing bid when task is not in Bidding state", async () => {
+      // The previous test assigned the lease, so BID_SEED task is now Active.
+      // Trying to place a bid should fail because task is not Bidding.
       const taskPda = await taskPdaFor(BID_SEED);
+
+      const [bidPda] = PublicKey.findProgramAddressSync(
+        [Buffer.from("bid"), taskPda.toBuffer(), proverKeypair.publicKey.toBuffer()],
+        program.programId
+      );
 
       try {
         await program.methods
-          .assignTaskLease(proverKeypair.publicKey, new BN(10))
+          .placeBid()
           .accounts({
-            owner: authority.publicKey,
+            prover: proverKeypair.publicKey,
             taskState: taskPda,
+            bid: bidPda,
             proverProfile: proverProfilePda,
-            proverReputation: proverReputationPda,
+            systemProgram: SystemProgram.programId,
           } as any)
+          .signers([proverKeypair])
           .rpc();
-        expect.fail("Should have thrown TaskNotBidding error");
+        expect.fail("Expected TaskNotBidding error");
       } catch (err: any) {
-        expect(err.error.errorCode.code).to.equal("TaskNotBidding");
+        const errStr = String(err.message || err);
+        expect(errStr).to.include("TaskNotBidding");
       }
     });
   });
@@ -848,6 +933,7 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
             taskState: taskPda,
             executionRecord: execRecord,
             escrow: escrowAta,
+            proverProfile: prover2ProfilePda,
             systemProgram: SystemProgram.programId,
           } as any)
           .signers([prover2Keypair])
@@ -1240,12 +1326,7 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
         ),
         []
       );
-      const ata = await getOrCreateAssociatedTokenAccount(
-        provider.connection,
-        (authority as any).payer,
-        usdcMint,
-        repProver.publicKey
-      );
+      const ata = await safeGetOrCreateAta(usdcMint, repProver.publicKey);
       repToken = ata.address;
       await mintTo(
         provider.connection,
@@ -1400,12 +1481,7 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
         ),
         []
       );
-      const floorAta = await getOrCreateAssociatedTokenAccount(
-        provider.connection,
-        (authority as any).payer,
-        usdcMint,
-        floorProver.publicKey
-      );
+      const floorAta = await safeGetOrCreateAta(usdcMint, floorProver.publicKey);
       await mintTo(
         provider.connection,
         (authority as any).payer,
@@ -1811,12 +1887,7 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
         program.programId
       );
 
-      const flowAta = await getOrCreateAssociatedTokenAccount(
-        provider.connection,
-        (authority as any).payer,
-        usdcMint,
-        flowProver.publicKey
-      );
+      const flowAta = await safeGetOrCreateAta(usdcMint, flowProver.publicKey);
       flowProverToken = flowAta.address;
       await mintTo(
         provider.connection,
@@ -1868,7 +1939,6 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
           { llmAnalysis: {} },
           "0 */3 * * *",
           Array.from(taskHash),
-          PublicKey.default,
           new BN(100_000),
           new BN(0),
           new BN(0),
@@ -1893,15 +1963,42 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
       let task = await program.account.taskState.fetch(taskPda);
       expect(task.status).to.deep.equal({ bidding: {} });
 
-      // Step 2: Assign lease
+      // Step 2: Place bid + assign lease
+      const [bidPda] = PublicKey.findProgramAddressSync(
+        [Buffer.from("bid"), taskPda.toBuffer(), flowProver.publicKey.toBuffer()],
+        program.programId
+      );
       await program.methods
-        .assignTaskLease(flowProver.publicKey, new BN(20))
+        .placeBid()
+        .accounts({
+          prover: flowProver.publicKey,
+          taskState: taskPda,
+          bid: bidPda,
+          proverProfile: flowProverProfile,
+          systemProgram: SystemProgram.programId,
+        } as any)
+        .signers([flowProver])
+        .rpc();
+
+      await program.methods
+        .assignTaskLease(flowProver.publicKey)
         .accounts({
           owner: authority.publicKey,
           taskState: taskPda,
+          bid: bidPda,
           proverProfile: flowProverProfile,
           proverReputation: flowProverReputation,
         } as any)
+        .rpc();
+
+      // Prover confirms the task assignment
+      await program.methods
+        .confirmTask()
+        .accounts({
+          prover: flowProver.publicKey,
+          taskState: taskPda,
+        } as any)
+        .signers([flowProver])
         .rpc();
 
       task = await program.account.taskState.fetch(taskPda);
@@ -1929,6 +2026,7 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
           taskState: taskPda,
           executionRecord: execRecord0,
           escrow: escrowAta,
+          proverProfile: flowProverProfile,
           systemProgram: SystemProgram.programId,
         } as any)
         .signers([flowProver])
@@ -1982,14 +2080,49 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
       expect(task.leaseProver.toBase58()).to.equal(PublicKey.default.toBase58());
 
       // Step 6: Re-assign lease (new bidding cycle)
+      // Re-derive bid PDA (same seeds, bid PDA persists across re-bidding)
+      const [bidPda2] = PublicKey.findProgramAddressSync(
+        [Buffer.from("bid"), taskPda.toBuffer(), flowProver.publicKey.toBuffer()],
+        program.programId
+      );
+      try {
+        await program.methods
+          .placeBid()
+          .accounts({
+            prover: flowProver.publicKey,
+            taskState: taskPda,
+            bid: bidPda2,
+            proverProfile: flowProverProfile,
+            systemProgram: SystemProgram.programId,
+          } as any)
+          .signers([flowProver])
+          .rpc();
+      } catch (e: any) {
+        // Ignore if bid already exists from first cycle
+        if (!e.error?.errorCode?.code?.includes("already in use") && !e.toString().includes("already in use")) {
+          throw e;
+        }
+      }
+
       await program.methods
-        .assignTaskLease(flowProver.publicKey, new BN(20))
+        .assignTaskLease(flowProver.publicKey)
         .accounts({
           owner: authority.publicKey,
           taskState: taskPda,
+          bid: bidPda2,
           proverProfile: flowProverProfile,
           proverReputation: flowProverReputation,
         } as any)
+        .rpc();
+
+      // Prover confirms the task assignment
+      await program.methods
+        .confirmTask()
+        .accounts({
+          prover: flowProver.publicKey,
+          taskState: taskPda,
+        } as any)
+        .signers([flowProver])
         .rpc();
 
       task = await program.account.taskState.fetch(taskPda);
@@ -2017,6 +2150,7 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
           taskState: taskPda,
           executionRecord: execRecord1,
           escrow: escrowAta,
+          proverProfile: flowProverProfile,
           systemProgram: SystemProgram.programId,
         } as any)
         .signers([flowProver])
@@ -2044,12 +2178,7 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
         ),
         []
       );
-      const leaseAta = await getOrCreateAssociatedTokenAccount(
-        provider.connection,
-        (authority as any).payer,
-        usdcMint,
-        leaseProver.publicKey
-      );
+      const leaseAta = await safeGetOrCreateAta(usdcMint, leaseProver.publicKey);
       await mintTo(
         provider.connection,
         (authority as any).payer,
@@ -2106,7 +2235,6 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
           { llmAnalysis: {} },
           "0 */6 * * *",
           Array.from(taskHash),
-          PublicKey.default,
           new BN(100_000),
           new BN(0),
           new BN(0),
@@ -2128,15 +2256,42 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
         } as any)
         .rpc();
 
-      // Assign lease → lease_expiry = executions_done + 1 = 0 + 1 = 1
+      // Place bid + assign lease → lease_expiry = executions_done + 1 = 0 + 1 = 1
+      const [leaseBidPda] = PublicKey.findProgramAddressSync(
+        [Buffer.from("bid"), taskPda.toBuffer(), leaseProver.publicKey.toBuffer()],
+        program.programId
+      );
       await program.methods
-        .assignTaskLease(leaseProver.publicKey, new BN(1))
+        .placeBid()
+        .accounts({
+          prover: leaseProver.publicKey,
+          taskState: taskPda,
+          bid: leaseBidPda,
+          proverProfile: leaseProfile,
+          systemProgram: SystemProgram.programId,
+        } as any)
+        .signers([leaseProver])
+        .rpc();
+
+      await program.methods
+        .assignTaskLease(leaseProver.publicKey)
         .accounts({
           owner: authority.publicKey,
           taskState: taskPda,
+          bid: leaseBidPda,
           proverProfile: leaseProfile,
           proverReputation: leaseRep,
         } as any)
+        .rpc();
+
+      // Prover confirms the task assignment
+      await program.methods
+        .confirmTask()
+        .accounts({
+          prover: leaseProver.publicKey,
+          taskState: taskPda,
+        } as any)
+        .signers([leaseProver])
         .rpc();
 
       let task = await program.account.taskState.fetch(taskPda);
@@ -2164,6 +2319,7 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
           taskState: taskPda,
           executionRecord: execRecord,
           escrow: escrowAta,
+          proverProfile: leaseProfile,
           systemProgram: SystemProgram.programId,
         } as any)
         .signers([leaseProver])
@@ -2193,6 +2349,7 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
             taskState: taskPda,
             executionRecord: execRecord1,
             escrow: escrowAta,
+            proverProfile: leaseProfile,
             systemProgram: SystemProgram.programId,
           } as any)
           .signers([leaseProver])
@@ -2210,7 +2367,11 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
       // Claim lease expiry → transitions Active → ReBidding
       await program.methods
         .claimLeaseExpiry()
-        .accounts({ taskState: taskPda } as any)
+        .accounts({
+          caller: authority.publicKey,
+          taskState: taskPda,
+          proverProfile: leaseProfile,
+        } as any)
         .rpc();
 
       // Verify: ReBidding, lease_prover cleared
@@ -2236,12 +2397,7 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
         ),
         []
       );
-      const abnAta = await getOrCreateAssociatedTokenAccount(
-        provider.connection,
-        (authority as any).payer,
-        usdcMint,
-        abnProver.publicKey
-      );
+      const abnAta = await safeGetOrCreateAta(usdcMint, abnProver.publicKey);
       await mintTo(
         provider.connection,
         (authority as any).payer,
@@ -2313,6 +2469,9 @@ describe("nexum-v2-integration (comprehensive V2 lifecycle)", () => {
       expect(task.consecutiveUserFailures).to.equal(3);
 
       // Now abandon should succeed
+      // Ensure authority token account exists (may have been closed by previous test)
+      const ownerAta = await safeGetOrCreateAta(usdcMint, authority.publicKey);
+      authorityTokenAccount = ownerAta.address;
       const ownerBalanceBefore = Number(
         (await getAccount(provider.connection, authorityTokenAccount)).amount
       );
@@ -2607,7 +2766,6 @@ describe.skip("Timeout with Bankrun (clock advancement)", () => {
         { llmAnalysis: {} },
         "0 */6 * * *",
         Array.from(taskHash),
-        PublicKey.default,
         new BN(100_000),
         new BN(0),
         new BN(0),
@@ -2628,14 +2786,39 @@ describe.skip("Timeout with Bankrun (clock advancement)", () => {
       } as any).instruction()
     );
 
-    // Assign lease
+    // Place bid + assign lease
+    const [bnBidPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from("bid"), taskPda.toBuffer(), proverKeypair.publicKey.toBuffer()],
+      program.programId
+    );
     await sendIx(
-      program.methods.assignTaskLease(proverKeypair.publicKey, new BN(10)).accounts({
+      program.methods.placeBid().accounts({
+        prover: proverKeypair.publicKey,
+        taskState: taskPda,
+        bid: bnBidPda,
+        proverProfile: proverProfilePda,
+        systemProgram: SystemProgram.programId,
+      } as any).instruction(),
+      [proverKeypair]
+    );
+
+    await sendIx(
+      program.methods.assignTaskLease(proverKeypair.publicKey).accounts({
         owner: payer.publicKey,
         taskState: taskPda,
+        bid: bnBidPda,
         proverProfile: proverProfilePda,
         proverReputation: proverReputationPda,
       } as any).instruction()
+    );
+
+    // Prover confirms the task assignment
+    await sendIx(
+      program.methods.confirmTask().accounts({
+        prover: proverKeypair.publicKey,
+        taskState: taskPda,
+      } as any).instruction(),
+      [proverKeypair]
     );
 
     // Execute once
@@ -2658,6 +2841,7 @@ describe.skip("Timeout with Bankrun (clock advancement)", () => {
         taskState: taskPda,
         executionRecord: execRecord,
         escrow: escrowAta,
+        proverProfile: proverProfilePda,
         systemProgram: SystemProgram.programId,
       } as any).instruction(),
       [proverKeypair]

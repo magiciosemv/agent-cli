@@ -4,7 +4,7 @@ import {
   getAssociatedTokenAddress,
   TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
-import { deriveTaskPda, encodeUserSeed } from "./pda";
+import { deriveTaskPda, deriveBidPda, encodeUserSeed } from "./pda";
 import {
   deriveProverProfilePda,
   deriveProverReputationPda,
@@ -37,7 +37,6 @@ export interface CreateTaskV2Params {
   taskType: "llmAnalysis" | "httpFetch";
   schedule: string;
   taskHash: Buffer;
-  prover?: PublicKey;
   baseFee: number;
   includedTokens: number;
   tokenRate: number;
@@ -85,7 +84,6 @@ export async function createTaskV2(
       taskTypeArg,
       params.schedule,
       Array.from(params.taskHash),
-      params.prover ?? PublicKey.default,
       new BN(params.baseFee),
       new BN(params.includedTokens),
       new BN(params.tokenRate),
@@ -113,16 +111,16 @@ export async function createTaskV2(
 /**
  * Assign a task lease to a winning Prover (Bidding → Active).
  *
- * Only the task owner can call this.
+ * Only the task owner can call this. Prover must have a Bid PDA.
  */
 export async function assignTaskLease(
   program: Program<any>,
   seed: string,
-  prover: PublicKey,
-  leaseCycles: number
+  prover: PublicKey
 ): Promise<string> {
   const owner = getOwner(program);
   const [taskPda] = deriveTaskPda(owner, seed, program.programId);
+  const [bidPda] = deriveBidPda(taskPda, prover, program.programId);
   const [proverProfile] = deriveProverProfilePda(prover, program.programId);
   const [proverReputation] = deriveProverReputationPda(
     prover,
@@ -130,10 +128,11 @@ export async function assignTaskLease(
   );
 
   const txSig = await (program.methods as any)
-    .assignTaskLease(prover, new BN(leaseCycles))
+    .assignTaskLease(prover)
     .accounts({
       owner,
       taskState: taskPda,
+      bid: bidPda,
       proverProfile,
       proverReputation,
     })

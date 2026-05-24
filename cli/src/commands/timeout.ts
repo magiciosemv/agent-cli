@@ -1,6 +1,7 @@
 import ora from "ora";
 import chalk from "chalk";
 import { claimExecutionTimeout } from "../../../sdk/dist/dispute";
+import { getTaskState } from "../../../sdk/dist/queries";
 import { loadProgram, loadWallet, explorerTxUrl } from "../format";
 
 interface TimeoutOptions {
@@ -18,9 +19,19 @@ export async function timeoutCommand(opts: TimeoutOptions): Promise<void> {
     ? new PublicKey(opts.taskOwner)
     : wallet.publicKey;
 
-  const prover = opts.prover
-    ? new PublicKey(opts.prover)
-    : wallet.publicKey;
+  // If --prover not specified, read lease_prover from on-chain task state
+  let prover: any;
+  if (opts.prover) {
+    prover = new PublicKey(opts.prover);
+  } else {
+    const taskInfo = await getTaskState(program, taskOwner, opts.seed);
+    if (taskInfo.leaseProver === PublicKey.default.toBase58()) {
+      console.log(chalk.red("  Task has no assigned prover."));
+      process.exit(1);
+    }
+    prover = new PublicKey(taskInfo.leaseProver);
+    console.log(chalk.gray(`  Prover (auto-detected): ${prover.toBase58()}`));
+  }
 
   console.log(chalk.bold("Claiming Execution Timeout"));
   console.log(`  Task Seed: ${opts.seed}`);

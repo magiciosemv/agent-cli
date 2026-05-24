@@ -71,6 +71,15 @@ pub struct TaskState {
     pub min_stake_multiplier: u8,
     /// Timeout threshold in seconds (computed from schedule: interval × 3).
     pub timeout_threshold: i64,
+    // ── V2 bidding fields ──
+    /// Lease cycles for this task (set at create, used at assign).
+    pub lease_cycles: u64,
+    /// Whether the assigned prover has confirmed the task.
+    pub prover_confirmed: bool,
+    /// Unix timestamp when the task was assigned to a prover.
+    pub assigned_at: i64,
+    /// Amount of prover stake locked for this task (set at assign, cleared at unlock).
+    pub locked_stake: u64,
 }
 
 /// Record of a single task execution, stored on-chain as a PDA.
@@ -195,4 +204,16 @@ pub struct ArbiterConfig {
     pub threshold: u8,
     /// PDA bump seed.
     pub bump: u8,
+}
+
+/// On-chain bid from a Prover for a task in Bidding/ReBidding state.
+#[account]
+#[derive(InitSpace)]
+pub struct Bid {
+    /// The task being bid on.
+    pub task_state: Pubkey,
+    /// The Prover placing the bid.
+    pub prover: Pubkey,
+    /// Unix timestamp when the bid was placed.
+    pub created_at: i64,
 }

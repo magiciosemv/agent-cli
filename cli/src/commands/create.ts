@@ -4,7 +4,6 @@ import * as crypto from "crypto";
 import * as readline from "readline";
 import ora from "ora";
 import chalk from "chalk";
-import { createTask, CreateTaskParams } from "../../../sdk/dist/tasks";
 import { createTaskV2, CreateTaskV2Params } from "../../../sdk/dist/tasks-v2";
 import { loadProgram, explorerTxUrl, getProjectRoot } from "../format";
 import { PublicKey } from "@solana/web3.js";
@@ -15,11 +14,8 @@ interface CreateOptions {
   schedule?: string;
   taskDef?: string;
   deposit?: string;
-  fee?: string;
   maxFee?: string;
   maxRuns?: string;
-  prover?: string;
-  v2?: boolean;
   leaseCycles?: string;
 }
 
@@ -204,12 +200,9 @@ export async function createCommand(opts: CreateOptions): Promise<void> {
       console.log(chalk.green(`  配置已保存: ${configPath}`));
     }
 
-    // Fee: auto-determine from model or use provided
+    // Fee: auto-determine from model (always tiered, user cannot change)
     let feeConfig: TieredFee;
-    if (opts.fee) {
-      const flatFee = parseFloat(opts.fee);
-      feeConfig = { baseFee: flatFee, includedTokens: 0, tokenRate: 0, maxFeePerExecution: flatFee };
-    } else if (taskType === "llmAnalysis" && config.model) {
+    if (taskType === "llmAnalysis" && config.model) {
       feeConfig = MODEL_FEES[config.model] || { baseFee: 0.01, includedTokens: 0, tokenRate: 0, maxFeePerExecution: 0.01 };
       console.log(
         chalk.gray(`  Fee 自动设置: base=${feeConfig.baseFee}, included=${feeConfig.includedTokens} tokens, rate=${feeConfig.tokenRate}/token, max=${feeConfig.maxFeePerExecution} USDC (模型: ${config.model})`)
@@ -229,7 +222,6 @@ export async function createCommand(opts: CreateOptions): Promise<void> {
       feeConfig.maxFeePerExecution = userMaxFee;
       console.log(chalk.gray(`  Max fee 覆盖为: ${userMaxFee} USDC`));
     } else if (feeConfig.tokenRate > 0) {
-      // Interactive: let user confirm or override max fee
       const maxFeeInput = await ask(
         rl,
         chalk.cyan(`  单次最大费用 (默认 ${feeConfig.maxFeePerExecution} USDC，回车使用默认): `)
@@ -244,11 +236,6 @@ export async function createCommand(opts: CreateOptions): Promise<void> {
       }
     }
 
-    // Warn if max_fee = base_fee with tiered pricing — overage executions will be skipped
-    if (feeConfig.tokenRate > 0 && feeConfig.maxFeePerExecution === feeConfig.baseFee) {
-      console.log(chalk.yellow(`  ⚠ max_fee = base_fee：超出 ${feeConfig.includedTokens} tokens 的执行将被跳过`));
-    }
-
     // Deposit (optional)
     let deposit: number;
     if (opts.deposit) {
@@ -261,8 +248,35 @@ export async function createCommand(opts: CreateOptions): Promise<void> {
       deposit = input ? parseFloat(input) : 0;
     }
 
-    const maxRuns = opts.maxRuns ? parseInt(opts.maxRuns, 10) : 0;
-    const prover = opts.prover ? new PublicKey(opts.prover) : undefined;
+    // Max runs
+    let maxRuns: number;
+    if (opts.maxRuns) {
+      maxRuns = parseInt(opts.maxRuns, 10);
+    } else {
+      const input = await ask(
+        rl,
+        chalk.cyan("最大执行次数 (默认 0 = 无限，回车使用默认): ")
+      );
+      maxRuns = input ? parseInt(input, 10) : 0;
+    }
+
+    // Lease cycles
+    let leaseCycles: number;
+    if (opts.leaseCycles) {
+      leaseCycles = parseInt(opts.leaseCycles, 10);
+    } else {
+      const input = await ask(
+        rl,
+        chalk.cyan("租约周期数 (默认 100，回车使用默认): ")
+      );
+      leaseCycles = input ? parseInt(input, 10) : 100;
+    }
+
+    // Validate: max-runs >= lease-cycles when max-runs > 0
+    if (maxRuns > 0 && leaseCycles > maxRuns) {
+      console.log(chalk.red(`  租约周期 (${leaseCycles}) 不能大于最大执行次数 (${maxRuns})`));
+      process.exit(1);
+    }
 
     rl.close();
 
@@ -278,47 +292,22 @@ export async function createCommand(opts: CreateOptions): Promise<void> {
 
     const USDC_DECIMALS = 1e6;
 
-    const leaseCycles = opts.leaseCycles ? parseInt(opts.leaseCycles, 10) : 100;
+    const params: CreateTaskV2Params = {
+      seed,
+      taskType,
+      schedule,
+      taskHash: Buffer.from(taskHash),
+      baseFee: Math.round(feeConfig.baseFee * USDC_DECIMALS),
+      includedTokens: feeConfig.includedTokens,
+      tokenRate: Math.round(feeConfig.tokenRate * USDC_DECIMALS),
+      maxFeePerExecution: Math.round(feeConfig.maxFeePerExecution * USDC_DECIMALS),
+      maxExecutions: maxRuns,
+      initialDeposit: Math.round(deposit * USDC_DECIMALS),
+      leaseCycles,
+    };
 
-    let txSig: string;
-
-    if (opts.v2) {
-      // V2 mode: use createTaskV2, prover defaults to Pubkey.default (Bidding)
-      const params: CreateTaskV2Params = {
-        seed,
-        taskType,
-        schedule,
-        taskHash: Buffer.from(taskHash),
-        prover: prover ?? PublicKey.default,
-        baseFee: Math.round(feeConfig.baseFee * USDC_DECIMALS),
-        includedTokens: feeConfig.includedTokens,
-        tokenRate: Math.round(feeConfig.tokenRate * USDC_DECIMALS),
-        maxFeePerExecution: Math.round(feeConfig.maxFeePerExecution * USDC_DECIMALS),
-        maxExecutions: maxRuns,
-        initialDeposit: Math.round(deposit * USDC_DECIMALS),
-        leaseCycles,
-      };
-
-      spinner.text = "Creating V2 task (Bidding mode)...";
-      txSig = await createTaskV2(program, params);
-    } else {
-      const params: CreateTaskParams = {
-        seed,
-        taskType,
-        schedule,
-        taskHash: Buffer.from(taskHash),
-        prover,
-        baseFee: Math.round(feeConfig.baseFee * USDC_DECIMALS),
-        includedTokens: feeConfig.includedTokens,
-        tokenRate: Math.round(feeConfig.tokenRate * USDC_DECIMALS),
-        maxFeePerExecution: Math.round(feeConfig.maxFeePerExecution * USDC_DECIMALS),
-        maxExecutions: maxRuns,
-        initialDeposit: Math.round(deposit * USDC_DECIMALS),
-      };
-
-      spinner.text = "Sending transaction...";
-      txSig = await createTask(program, params);
-    }
+    spinner.text = "Creating task (Bidding mode)...";
+    const txSig = await createTaskV2(program, params);
 
     spinner.succeed("Task created successfully!");
     console.log("");
@@ -333,12 +322,9 @@ export async function createCommand(opts: CreateOptions): Promise<void> {
     console.log(
       chalk.bold("Max Runs:   ") + (maxRuns > 0 ? maxRuns : "unlimited")
     );
-    if (opts.v2) {
-      console.log(chalk.bold("Mode:       ") + chalk.cyan("V2 (Bidding)"));
-      console.log(chalk.bold("Lease:      ") + leaseCycles + " cycles");
-      console.log(chalk.dim("  Task entered Bidding state. Use `agent-cli bid --seed " + seed + "` to view."));
-      console.log(chalk.dim("  Owner: use `agent-cli assign --seed " + seed + " --prover <pubkey>` to assign lease."));
-    }
+    console.log(chalk.bold("Lease:      ") + leaseCycles + " cycles");
+    console.log(chalk.dim("  Task entered Bidding state. Use `agent-cli hall` to view."));
+    console.log(chalk.dim("  Provers: use `agent-cli bid --seed " + seed + " --task-owner <owner>` to bid."));
     console.log(chalk.bold("Tx:         ") + chalk.cyan(txSig));
     console.log(
       chalk.bold("Explorer:   ") + chalk.underline(explorerTxUrl(txSig))
